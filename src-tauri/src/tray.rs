@@ -55,7 +55,7 @@ fn tr(key: &str) -> &'static str {
         "export" => ["导出配置…", "匯出設定…", "Export settings…"],
         "import" => ["导入配置…", "匯入設定…", "Import settings…"],
         "open-main" => ["打开主窗口", "開啟主視窗", "Open the main window"],
-        "quit" => ["退出 BeatUpShade", "結束 BeatUpShade", "Quit BeatUpShade"],
+        "quit" => ["退出 BeatVisor", "結束 BeatVisor", "Quit BeatVisor"],
         _ => ["", "", ""],
     };
     table[lang() as usize]
@@ -79,7 +79,7 @@ pub fn setup(app: &AppHandle) -> Result<(), String> {
     let menu = build_menu(app, &presets).map_err(|error| error.to_string())?;
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip("BeatUpShade · 激舞挡板")
+        .tooltip("BeatVisor · 激舞挡板")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| handle_menu_event(app, &event.id().0))

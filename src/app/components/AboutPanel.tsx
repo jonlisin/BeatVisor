@@ -168,16 +168,16 @@ export function AboutPanel({ version, notice, onStatus }: AboutPanelProps) {
             />
             <div className="min-w-0">
               <p className="truncate text-[13px] font-extrabold tracking-tight">
-                {t("激舞挡板 BeatUpShade")}
+                {t("激舞挡板 BeatVisor")}
               </p>
               <p className="mt-0.5 text-[10px] text-[color:var(--tx-3)]">{t("精准遮挡 · 专注视野")}</p>
             </div>
           </div>
           <div className="mt-2">
-            <InfoRow label={t("程序名称")}>{t("激舞挡板（BeatUpShade）")}</InfoRow>
+            <InfoRow label={t("程序名称")}>{t("激舞挡板（BeatVisor）")}</InfoRow>
             <InfoRow label={t("作者")}>Jonlisin（煙嵐）</InfoRow>
             <InfoRow label={t("协作")}>Ella（妙妙）</InfoRow>
-            <InfoRow label={t("仓库")}>jonlisin/BeatUpShade</InfoRow>
+            <InfoRow label={t("仓库")}>jonlisin/BeatVisor</InfoRow>
             <InfoRow label={t("开源许可")}>MIT License</InfoRow>
           </div>
         </GlassCard>

@@ -1,4 +1,4 @@
-// Update checking for BeatUpShade.
+// Update checking for BeatVisor.
 import { t } from "../shared/i18n";
 //
 // Two tiers, because the two answers need different things:
@@ -10,7 +10,7 @@ import { t } from "../shared/i18n";
 //
 // Nothing here sends local data: one GET of public release metadata, nothing else.
 
-const REPO = "jonlisin/BeatUpShade";
+const REPO = "jonlisin/BeatVisor";
 const RELEASE_API = `https://api.github.com/repos/${REPO}/releases/latest`;
 export const RELEASE_PAGE = `https://github.com/${REPO}/releases/latest`;
 const TIMEOUT_MS = 8000;
@@ -57,7 +57,7 @@ export function lastUpdaterError(): string | null {
 /** Direct link to the installer for a version, used when the app cannot install it itself. */
 export function installerUrl(version: string): string {
   const tag = `v${version.replace(/^v/i, "")}`;
-  return `https://github.com/${REPO}/releases/download/${tag}/BeatUpShade_${version}_x64-setup.exe`;
+  return `https://github.com/${REPO}/releases/download/${tag}/BeatVisor_${version}_x64-setup.exe`;
 }
 
 function parse(version: string): [number, number, number] {

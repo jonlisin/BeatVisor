@@ -1,4 +1,4 @@
-// Shared settings types, normalization and preset helpers for BeatUpShade.
+// Shared settings types, normalization and preset helpers for BeatVisor.
 
 import { isLocale, type Locale } from "./i18n";
 
@@ -152,8 +152,9 @@ export function shortcutsToBackend(bindings: ShortcutBindings): Record<string, s
   );
 }
 
-export const STORAGE_KEY = "beat-up-shade-settings";
-export const LEGACY_STORAGE_KEY = "screen-shade-settings";
+export const STORAGE_KEY = "beat-visor-settings";
+/** Keys written by earlier names of this app. Read only, never written back. */
+export const LEGACY_STORAGE_KEYS = ["beat-up-shade-settings", "screen-shade-settings"];
 
 /** The mask width range, everywhere: sliders, clamps and preset storage. */
 export const MASK_WIDTH_MIN = 20;
@@ -257,7 +258,10 @@ export function normalizeSettings(value: unknown): Settings {
 }
 
 export function readSettings(): Settings {
-  const saved = localStorage.getItem(STORAGE_KEY) ?? localStorage.getItem(LEGACY_STORAGE_KEY);
+  const saved =
+    localStorage.getItem(STORAGE_KEY) ??
+    LEGACY_STORAGE_KEYS.map((key) => localStorage.getItem(key)).find((value) => value !== null) ??
+    null;
   if (!saved) return normalizeSettings(null);
   try {
     return normalizeSettings(JSON.parse(saved));

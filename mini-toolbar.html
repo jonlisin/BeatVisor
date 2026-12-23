@@ -10,6 +10,7 @@
       (function () {
         try {
           var raw =
+            localStorage.getItem("beat-visor-settings") ||
             localStorage.getItem("beat-up-shade-settings") ||
             localStorage.getItem("screen-shade-settings");
           var theme = raw ? (JSON.parse(raw) || {}).theme : "system";
@@ -30,7 +31,7 @@
     </script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <title>BeatUpShade</title>
+    <title>BeatVisor</title>
     <script type="module" src="/src/mini-toolbar.tsx" defer></script>
   </head>
   <body>

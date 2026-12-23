@@ -1,4 +1,4 @@
-name: Release BeatUpShade Windows Installer
+name: Release BeatVisor Windows Installer
 
 on:
   push:
@@ -28,7 +28,7 @@ permissions:
 
 jobs:
   build:
-    name: Build BeatUpShade Windows x64
+    name: Build BeatVisor Windows x64
     runs-on: windows-latest
 
     steps:
@@ -96,7 +96,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: ${{ steps.tag.outputs.tag }}
-          releaseName: BeatUpShade ${{ steps.tag.outputs.tag }}
+          releaseName: BeatVisor ${{ steps.tag.outputs.tag }}
           releaseDraft: true
           prerelease: ${{ contains(steps.tag.outputs.tag, '-') }}
           uploadUpdaterJson: true
@@ -121,7 +121,7 @@ jobs:
             const fs = require("fs");
             const path = "updater/latest.json";
             const json = JSON.parse(fs.readFileSync(path, "utf8"));
-            const url = "https://github.com/jonlisin/BeatUpShade/releases/download/" + process.env.TAG + "/" + process.env.NAME;
+            const url = "https://github.com/jonlisin/BeatVisor/releases/download/" + process.env.TAG + "/" + process.env.NAME;
             for (const platform of Object.values(json.platforms)) platform.url = url;
             fs.writeFileSync(path, JSON.stringify(json, null, 2) + "\n");
             console.log(json.version, url);

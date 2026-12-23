@@ -431,13 +431,13 @@ pub async fn pick_settings_path(
             .dialog()
             .file()
             .set_title(if save {
-                "导出 BeatUpShade 配置"
+                "导出 BeatVisor 配置"
             } else {
-                "导入 BeatUpShade 配置"
+                "导入 BeatVisor 配置"
             })
             .add_filter("JSON 配置文件", &["json"]);
         let builder = if save {
-            builder.set_file_name("BeatUpShade-settings.json")
+            builder.set_file_name("BeatVisor-settings.json")
         } else {
             builder
         };

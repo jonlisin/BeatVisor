@@ -1,6 +1,8 @@
-# 激舞挡板（BeatUpShade）
+# 激舞挡板（BeatVisor）
 
-BeatUpShade 是一款基于 Tauri 2、Rust 的 Windows 桌面激舞模式（Audition）挡板工具。它跟随所选窗口，在窗口左右两侧显示对称挡板，帮助缩短键位可视范围，减少键位干扰。
+> **更名说明**：本项目原名 BeatUpShade，自 v2.0.0 起更名为 BeatVisor，中文名仍为「激舞挡板」，仓库迁移至 [jonlisin/BeatVisor](https://github.com/jonlisin/BeatVisor)。旧仓库作为存档保留，不再更新。
+
+BeatVisor 是一款基于 Tauri 2、Rust 的 Windows 桌面激舞模式（Audition）挡板工具。它跟随所选窗口，在窗口左右两侧显示对称挡板，帮助缩短键位可视范围，减少键位干扰。
 
 > **建议以管理员身份运行**：以管理员身份运行可解决游戏中与挡板交互的问题，挡板与游戏窗口无缝衔接，无需再点击桌面。主窗口右上角有一枚盾牌图标，点击即可提权重启；也可右键安装的程序选择「以管理员身份运行」。
 
@@ -28,21 +30,21 @@ BeatUpShade 是一款基于 Tauri 2、Rust 的 Windows 桌面激舞模式（Audi
 - 控制台内置兼容性自检：检查是否以管理员身份运行、目标窗口是否为全屏独占（此时挡板无法覆盖游戏）、显示器缩放是否与挡板尺寸一致；启动后自动检测一次，也可随时重测。
 - 首次启动提供五步引导，讲清工具用途、为什么需要管理员权限、以及怎样选目标窗口；之后可在页头右上角的「新手引导」随时重新查看。
 - 配置可导出为 JSON 再用另一台电脑导入，预设、外观和快捷键一起搬走；导入前会自动备份为 `settings.backup.json`。
-- 设置保存在本机，配置文件存储在"%LOCALAPPDATA%\com.jonlisin.beatupshade\BeatUpShade\settings.json"
+- 设置保存在本机，配置文件存储在"%LOCALAPPDATA%\com.jonlisin.beatvisor\BeatVisor\settings.json"
 
 ## 软件截图
 
-![BeatUpShade 主界面（深色）](docs/images/beatupshade-main.png)
+![BeatVisor 主界面（深色）](docs/images/beatvisor-main.png)
 
 左侧为控制台操作与游戏窗口选择，右侧为挡板预览、宽度与透明度快捷调节，以及兼容性自检；右上角第一行为盾牌图标（提权）与最小化 / 关闭，第二行为主题、语言与「新手引导」，标题左侧为程序图标，底部固定显示当前版本与设置归属。
 
-![BeatUpShade 主界面（亮色）](docs/images/beatupshade-light.png)
+![BeatVisor 主界面（亮色）](docs/images/beatvisor-light.png)
 
 亮色主题下的同一界面：主按钮为白字深紫，滑块手柄描边清晰，标题栏与圆角随主题切换。
 
 ## 更新日志
 
-每个版本的改动记录在 [GitHub Releases](https://github.com/jonlisin/BeatUpShade/releases) 中，随版本发布同步更新；本文件只维护功能说明，不再累积历史日志。
+每个版本的改动记录在 [GitHub Releases](https://github.com/jonlisin/BeatVisor/releases) 中，随版本发布同步更新；本文件只维护功能说明，不再累积历史日志。
 新版本只记录自上一个正式版以来的变动。
 
 ## Windows 系统要求
@@ -53,11 +55,11 @@ BeatUpShade 是一款基于 Tauri 2、Rust 的 Windows 桌面激舞模式（Audi
 
 ## 安装
 
-1. 在 [GitHub Releases](https://github.com/jonlisin/BeatUpShade/releases) 下载 Windows 安装程序（`.exe`）。
+1. 在 [GitHub Releases](https://github.com/jonlisin/BeatVisor/releases) 下载 Windows 安装程序（`.exe`）。
 2. 运行安装程序并按提示完成安装。
-3. 启动 BeatUpShade，选择或点选要跟随的窗口。
+3. 启动 BeatVisor，选择或点选要跟随的窗口。
 
-`v1.3.15` 是当前推荐下载的版本：在 Releases 页面下载 `BeatUpShade_1.3.15_x64-setup.exe`，并与 Release 说明中的 SHA256 校验。装上 1.1.1 及之后版本即可在「关于」页一键更新到后续版本；`v1.1.0` 及更早版本不含自动更新，升级仍需手动下载。**如果你在 1.1.1 上遇到快捷键全部失效，请先关闭所有 `BeatUpShade` 进程（包括任务管理器里残留的）再安装 1.1.2 或更新版本**，1.1.2 起同一时间只会运行一个实例。需要以管理员权限运行才能在游戏中直接操作挡板，详见文首说明与常见问题。旧的 `v1.0.0-rc.1` / `v1.0.0-rc.2` 属于预发布候选版本，`rc.1` 的 Release 未附加安装包，请勿从该版本安装。当前工作流未配置代码签名；未签名安装程序可能触发 Windows SmartScreen 提示；根据需要酌情安装。
+`v2.0.0` 是更名后的第一个版本，也是当前推荐下载的版本：在 Releases 页面下载 `BeatVisor_2.0.0_x64-setup.exe`，并与 Release 说明中的 SHA256 校验。由于 bundle identifier 从 `com.jonlisin.beatupshade` 改为 `com.jonlisin.beatvisor`，2.0.0 与 1.x 是两个彼此独立的安装：请先退出旧版、安装新版，确认设置已迁移后再卸载旧版。首次启动会把旧配置目录里的 `settings.json` 复制到新目录，预设、颜色、快捷键与引导状态都不会丢，旧目录原样保留可作回退。1.x 内置的更新检查指向旧仓库，旧仓库归档后不再提供更新，因此需要手动下载一次 2.0.0；此后可在「关于」页一键更新。当前工作流未配置代码签名；未签名安装程序可能触发 Windows SmartScreen 提示；根据需要酌情安装。
 
 ## 快捷键
 
@@ -108,7 +110,7 @@ npm run tauri build
 本地构建安装包时需要提供签名私钥（`createUpdaterArtifacts` 已开启，缺少私钥会直接构建失败）：
 
 ```powershell
-$env:TAURI_SIGNING_PRIVATE_KEY = Get-Content "$env:USERPROFILE\.tauri\beatupshade-updater.key" -Raw
+$env:TAURI_SIGNING_PRIVATE_KEY = Get-Content "$env:USERPROFILE\.tauri\beatvisor-updater.key" -Raw
 $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
 npm run tauri build -- --bundles nsis
 ```
@@ -125,14 +127,16 @@ CI 发布需要在仓库 Settings → Secrets 里配置两项，值来自上面�
 Windows 上的设置文件位于：
 
 ```text
-%LOCALAPPDATA%\com.jonlisin.beatupshade\BeatUpShade\settings.json
+%LOCALAPPDATA%\com.jonlisin.beatvisor\BeatVisor\settings.json
 ```
+
+2.0.0 首次启动时会从旧路径 `%LOCALAPPDATA%\com.jonlisin.beatupshade\BeatUpShade\settings.json` 复制一份到这个新位置，旧文件保留不动。
 
 ## 常见问题
 
 **目标窗口列表为空？** 请确认目标程序已运行，然后刷新列表。点选窗口也可选择其他可见窗口。
 
-**游戏里点不到、也调不动挡板？** 以管理员身份运行 BeatUpShade 即可：游戏的窗口层级通常高于普通权限程序，用普通权限运行挡板会被游戏窗口盖住、鼠标事件也到不了挡板。点主窗口右上角「以管理员身份重新启动」一键提权重启，或右键程序/快捷方式选择「以管理员身份运行」。提权后挡板与游戏窗口无缝衔接，无需再点击桌面切回。启动时不强制提权是为了避免 UAC 取消后标准实例与提权实例互相拉起。
+**游戏里点不到、也调不动挡板？** 以管理员身份运行 BeatVisor 即可：游戏的窗口层级通常高于普通权限程序，用普通权限运行挡板会被游戏窗口盖住、鼠标事件也到不了挡板。点主窗口右上角「以管理员身份重新启动」一键提权重启，或右键程序/快捷方式选择「以管理员身份运行」。提权后挡板与游戏窗口无缝衔接，无需再点击桌面切回。启动时不强制提权是为了避免 UAC 取消后标准实例与提权实例互相拉起。
 
 **快捷键没有反应？** 检查设置中的“启用快捷键”选项，关闭后全部快捷键（含 `F12`）都会释放回系统。方向键还要求挡板已选中且未锁定；`-` 仅在主窗口激活时生效。程序自身的窗口位于前台时，`Esc` 优先用于关闭弹窗或新手引导。
 

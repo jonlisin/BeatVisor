@@ -41,7 +41,7 @@ function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export function useBeatUpShade() {
+export function useBeatVisor() {
   const [settings, setSettings] = useState<Settings>(() => {
     // The main window keeps its own settings state, so the initial language has to
     // be applied here — before the first render resolves any label.

@@ -1,3 +1,11 @@
+## [2.0.0] - 2026-12-23
+
+### Changed
+
+- **The app is BeatVisor now.** The product name changed from BeatUpShade to BeatVisor; the Chinese name stays 激舞挡板. The executable, installer, four window titles, tray tooltip and menu, About page, NSIS install and uninstall notices and both README files follow the new name, and the source repository moved to `jonlisin/BeatVisor`.
+- **The bundle identifier is `com.jonlisin.beatvisor`**, which also moves the settings folder. The first launch of 2.0.0 copies the 1.x `settings.json` out of `com.jonlisin.beatupshade\BeatUpShade`, so widths, colours, presets, shortcuts and the onboarding flag carry over; the old folder is left untouched as a fallback. Because the identifier changed, 2.0.0 and 1.x are two separate installs: install 2.0.0, check the settings came across, then uninstall the old build.
+- **The update feed and web storage moved with the name.** The updater endpoint and the release-API fallback now point at `jonlisin/BeatVisor`, the installer link is built from the new file name, and the browser fallback stores `beat-visor-settings` while still reading the two earlier keys so an older preview keeps its settings.
+
 ## [1.3.15] - 2026-12-23
 
 ### Changed
@@ -18,9 +26,9 @@
 
 # Changelog
 
-> **Run as administrator for seamless in-game shade interaction.** With administrator rights the shades sit above the game window and receive mouse input, so you can select and adjust them without clicking back to the desktop. Launch the elevated instance from the **Run as administrator** button at the top-right of the main window, or right-click the executable and choose **Run as administrator**. BeatUpShade starts unelevated on purpose: an always-elevated launch made a declined UAC prompt or a failed elevated instance fight the standard one through the single-instance guard.
+> **Run as administrator for seamless in-game shade interaction.** With administrator rights the shades sit above the game window and receive mouse input, so you can select and adjust them without clicking back to the desktop. Launch the elevated instance from the **Run as administrator** button at the top-right of the main window, or right-click the executable and choose **Run as administrator**. BeatVisor starts unelevated on purpose: an always-elevated launch made a declined UAC prompt or a failed elevated instance fight the standard one through the single-instance guard.
 
-Notable changes to BeatUpShade are recorded here.
+Notable changes to BeatVisor are recorded here.
 
 ## [1.3.13] - 2026-12-23
 
@@ -65,8 +73,8 @@ Notable changes to BeatUpShade are recorded here.
 
 ### Fixed
 
-- **Arrow-key nudging failed while the main window was open.** Every left click made the poller re-derive which shade was selected from the cursor position; a click on the settings window landed outside the shades, the selection was dropped, and the arrows then had nothing to adjust — which read as a dead shortcut. Clicks inside BeatUpShade's own windows (main window, mini toolbar, preset window) no longer touch the selection and now count as activity, so the idle timer does not expire while the user is configuring. The overlay also applies arrow adjustments straight from the backend instead of waiting for the main window to relay them, and pressing an arrow with no shade selected now says so in the status bar.
-- **Repeated launches piled up several instances.** The named-mutex arbitration could not see across integrity levels: a mutex created by an elevated process carries that token's DACL, so a standard instance failed to open it, assumed it was first and started a second copy. Arbitration now uses a file lock in the user's app data (`%LOCALAPPDATA%\BeatUpShade\instance.lock`), which is integrity-independent and released by the OS on exit; a duplicate launch asks the running instance to come to the front and exits.
+- **Arrow-key nudging failed while the main window was open.** Every left click made the poller re-derive which shade was selected from the cursor position; a click on the settings window landed outside the shades, the selection was dropped, and the arrows then had nothing to adjust — which read as a dead shortcut. Clicks inside BeatVisor's own windows (main window, mini toolbar, preset window) no longer touch the selection and now count as activity, so the idle timer does not expire while the user is configuring. The overlay also applies arrow adjustments straight from the backend instead of waiting for the main window to relay them, and pressing an arrow with no shade selected now says so in the status bar.
+- **Repeated launches piled up several instances.** The named-mutex arbitration could not see across integrity levels: a mutex created by an elevated process carries that token's DACL, so a standard instance failed to open it, assumed it was first and started a second copy. Arbitration now uses a file lock in the user's app data (`%LOCALAPPDATA%\BeatVisor\instance.lock`), which is integrity-independent and released by the OS on exit; a duplicate launch asks the running instance to come to the front and exits.
 - **"Run as administrator" still reported standard rights.** The same cause made an elevated launch forward into the standard instance and quit. An elevated instance now asks the standard one to step aside and takes over, so the compatibility check and the header button match the real token.
 
 ### Changed
@@ -107,4 +115,4 @@ Notable changes to BeatUpShade are recorded here.
 
 - Dragging the bar no longer rewrites the settings file on every window move event. The toolbar UI already persists the position with a debounce, so the duplicate writer (and the risk of two writers racing over settings) is gone.
 
-Older entries live on the [GitHub Releases](https://github.com/jonlisin/BeatUpShade/releases) page: each release there lists what changed since the previous stable version.
+Older entries live on the [GitHub Releases](https://github.com/jonlisin/BeatVisor/releases) page: each release there lists what changed since the previous stable version.

@@ -23,13 +23,42 @@ const KNOWN_KEYS: [&str; 14] = [
     "onboardingDone",
 ];
 
+/// Settings written by the 1.x line, which shipped under the old product name.
+///
+/// 2.0.0 renamed the product, so both the bundle identifier and the subfolder
+/// moved: without this, an upgrade would start from an empty document and the
+/// user would lose presets, colours, shortcuts and the onboarding flag.
+#[cfg(windows)]
+fn legacy_settings_file() -> Option<PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")?;
+    let path = PathBuf::from(base)
+        .join("com.jonlisin.beatupshade")
+        .join("BeatUpShade")
+        .join("settings.json");
+    path.exists().then_some(path)
+}
+
+/// Copy the 1.x document over once, leaving the old folder in place as a fallback.
+#[cfg(windows)]
+fn adopt_legacy_settings(directory: &Path) {
+    let target = directory.join("settings.json");
+    if target.exists() {
+        return;
+    }
+    if let Some(legacy) = legacy_settings_file() {
+        let _ = fs::copy(legacy, target);
+    }
+}
+
 pub fn settings_file(app: &AppHandle) -> Result<PathBuf, String> {
     let mut directory = app
         .path()
         .app_local_data_dir()
         .map_err(|error| error.to_string())?;
-    directory.push("BeatUpShade");
+    directory.push("BeatVisor");
     fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    #[cfg(windows)]
+    adopt_legacy_settings(&directory);
     directory.push("settings.json");
     Ok(directory)
 }
@@ -147,7 +176,7 @@ pub fn import_from(app: &AppHandle, path: &str) -> Result<Value, String> {
         return Err("配置文件格式不正确：顶层应为 JSON 对象".to_string());
     };
     if !KNOWN_KEYS.iter().any(|key| object.contains_key(*key)) {
-        return Err("该文件似乎不是 BeatUpShade 的配置文件：缺少宽度、颜色等设置项".to_string());
+        return Err("该文件似乎不是 BeatVisor 的配置文件：缺少宽度、颜色等设置项".to_string());
     }
     object.remove("miniToolbarPosition");
     let target = settings_file(app)?;

@@ -1,4 +1,4 @@
-; BeatUpShade NSIS hooks.
+; BeatVisor NSIS hooks.
 ;
 ; Closing a running instance is handled by the Tauri installer's built-in
 ; Restart Manager check (`CheckIfAppIsRunning`), which runs both in the Install
@@ -19,9 +19,9 @@
 ; explicit image-name kill list is needed in this hook.
 
 !macro NSIS_HOOK_PREINSTALL
-  DetailPrint "Installing BeatUpShade; any running instance is closed by the Restart Manager."
+  DetailPrint "Installing BeatVisor; any running instance is closed by the Restart Manager."
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
-  DetailPrint "Uninstalling BeatUpShade; any running instance is closed by the Restart Manager."
+  DetailPrint "Uninstalling BeatVisor; any running instance is closed by the Restart Manager."
 !macroend

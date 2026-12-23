@@ -53,7 +53,7 @@ fn data_dir() -> PathBuf {
                 .map(PathBuf::from)
                 .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from))
                 .unwrap_or_else(std::env::temp_dir);
-            let directory = base.join("BeatUpShade");
+            let directory = base.join("BeatVisor");
             let _ = fs::create_dir_all(&directory);
             directory
         })
@@ -166,7 +166,7 @@ pub fn claim(elevated: bool, handoff: bool) -> Instance {
         }
         clear_request();
         return Instance::Blocked(
-            "另一个 BeatUpShade 实例仍在使用中，请先退出后再以管理员身份启动。".to_string(),
+            "另一个 BeatVisor 实例仍在使用中，请先退出后再以管理员身份启动。".to_string(),
         );
     }
 

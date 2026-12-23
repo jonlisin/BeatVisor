@@ -4,7 +4,7 @@ Bug reports, documentation fixes, and focused improvements are welcome. Before o
 
 ## Development setup
 
-BeatUpShade's window enumeration and overlay behavior target Windows. Install Node.js 20.19 or later, Rust stable (1.85 or later), and the [Tauri 2 Windows prerequisites](https://v2.tauri.app/start/prerequisites/#windows).
+BeatVisor's window enumeration and overlay behavior target Windows. Install Node.js 20.19 or later, Rust stable (1.85 or later), and the [Tauri 2 Windows prerequisites](https://v2.tauri.app/start/prerequisites/#windows).
 
 ```powershell
 npm ci

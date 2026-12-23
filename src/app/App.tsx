@@ -12,7 +12,7 @@ import { CompatPanel } from "./components/CompatPanel";
 import { OnboardingWizard } from "./components/OnboardingWizard";
 import { ShortcutRecorder } from "./components/ShortcutRecorder";
 import { checkForUpdates } from "./update-check";
-import { useBeatUpShade } from "./useBeatUpShade";
+import { useBeatVisor } from "./useBeatVisor";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isTauri } from "@/shared/tauri";
 import { useStatusText } from "./status-store";
@@ -73,7 +73,7 @@ const APPEARANCE_TABS = [
 ] as const;
 
 export function App() {
-  const b = useBeatUpShade();
+  const b = useBeatVisor();
   // Frameless window: the header carries its own controls. `close()` goes through the
   // same close handler the native button used to trigger, so "close to tray" and the
   // cleanup of the child windows still apply.
@@ -196,7 +196,7 @@ export function App() {
           className="logo-tile h-10 w-10 shrink-0 object-contain"
         />
         <div data-tauri-drag-region>
-          <h1 className="text-[16px] font-extrabold tracking-tight">{t("激舞挡板 BeatUpShade")}</h1>
+          <h1 className="text-[16px] font-extrabold tracking-tight">{t("激舞挡板 BeatVisor")}</h1>
           <p className="mt-0.5 text-[12px] text-[color:var(--tx-3)]">{t("精准遮挡 · 专注视野 · 实时跟随")}</p>
         </div>
         {/* Empty band between the title and the controls: the part of the header a
@@ -723,7 +723,7 @@ function PreviewScreen({ settings }: { settings: Settings }) {
   );
 }
 
-function PresetPanel({ b, onAdd }: { b: ReturnType<typeof useBeatUpShade>; onAdd: () => void }) {
+function PresetPanel({ b, onAdd }: { b: ReturnType<typeof useBeatVisor>; onAdd: () => void }) {
   const { settings, actions } = b;
   const visible = b.presetsExpanded ? settings.presets : settings.presets.slice(0, 9);
   // Local text drafts for each width input, so typing an intermediate value

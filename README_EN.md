@@ -1,10 +1,12 @@
-# BeatUpShade
+# BeatVisor
 
-BeatUpShade is a Windows desktop screen-shade utility built with Tauri 2, Rust, and TypeScript. It follows a selected window and places symmetric shades along its left and right edges to reduce visual distractions.
+> **Rename note:** this project shipped as BeatUpShade up to v1.3.15. From v2.0.0 it is BeatVisor (Chinese name 激舞挡板), and the repository moved to [jonlisin/BeatVisor](https://github.com/jonlisin/BeatVisor). The old repository is kept as an archive and no longer receives updates.
+
+BeatVisor is a Windows desktop screen-shade utility built with Tauri 2, Rust, and TypeScript. It follows a selected window and places symmetric shades along its left and right edges to reduce visual distractions.
 
 The main settings window is built with React 19 and Tailwind CSS v4 on top of a liquid-glass component library; the shade overlay, mini toolbar, and preset editor remain lightweight native TypeScript pages.
 
-> **Run as administrator for seamless in-game shade interaction.** With administrator rights the shades sit above the game window and receive mouse input, so you can select and adjust them inside the game without clicking back to the desktop. Click the shield icon at the top-right of the main window, or right-click the executable and choose **Run as administrator**. BeatUpShade starts unelevated on purpose, so a declined UAC prompt cannot trap the app in a relaunch loop.
+> **Run as administrator for seamless in-game shade interaction.** With administrator rights the shades sit above the game window and receive mouse input, so you can select and adjust them inside the game without clicking back to the desktop. Click the shield icon at the top-right of the main window, or right-click the executable and choose **Run as administrator**. BeatVisor starts unelevated on purpose, so a declined UAC prompt cannot trap the app in a relaunch loop.
 
 ## Features
 
@@ -32,17 +34,17 @@ The main settings window is built with React 19 and Tailwind CSS v4 on top of a 
 
 ## Screenshots
 
-![BeatUpShade main window (dark)](docs/images/beatupshade-main.png)
+![BeatVisor main window (dark)](docs/images/beatvisor-main.png)
 
 The left column holds the console controls and game-window picker; the right column holds the shade preview, quick width and opacity sliders, and the compatibility self-check. The top-right button relaunches the app as administrator.
 
-![BeatUpShade main window (light)](docs/images/beatupshade-light.png)
+![BeatVisor main window (light)](docs/images/beatvisor-light.png)
 
 The same window in light theme: white ink on the deeper violet primaries, a slider handle with a visible rim, and a title bar that follows the theme.
 
 ## Changelog
 
-Each release's notes live on the [GitHub Releases](https://github.com/jonlisin/BeatUpShade/releases) page and are updated together with the release; this file documents features only and no longer accumulates history. A release lists only what changed since the previous stable version.
+Each release's notes live on the [GitHub Releases](https://github.com/jonlisin/BeatVisor/releases) page and are updated together with the release; this file documents features only and no longer accumulates history. A release lists only what changed since the previous stable version.
 
 ## Windows requirements
 
@@ -52,11 +54,11 @@ Each release's notes live on the [GitHub Releases](https://github.com/jonlisin/B
 
 ## Installation
 
-1. Download the Windows installer (`.exe`) from [GitHub Releases](https://github.com/jonlisin/BeatUpShade/releases).
+1. Download the Windows installer (`.exe`) from [GitHub Releases](https://github.com/jonlisin/BeatVisor/releases).
 2. Run the installer and follow its prompts.
-3. Launch BeatUpShade and select or pick a window to follow.
+3. Launch BeatVisor and select or pick a window to follow.
 
-`v1.3.15` is the current recommended download: grab `BeatUpShade_1.3.15_x64-setup.exe` from the Releases page and verify it against the SHA256 listed in the release notes. The older `v1.0.0-rc.1` and `v1.0.0-rc.2` are pre-release candidates; `rc.1` is missing its installer, so do not install from it. Code signing is not configured in the current workflow, so an unsigned installer may trigger a Windows SmartScreen warning.
+`v2.0.0` is the first release under the new name and the current recommended download: grab `BeatVisor_2.0.0_x64-setup.exe` from the Releases page and verify it against the SHA256 listed in the release notes. Because the bundle identifier changed from `com.jonlisin.beatupshade` to `com.jonlisin.beatvisor`, 2.0.0 and 1.x install side by side: quit the old build, install the new one, check that your settings came across, then uninstall the old one. On first launch the settings document is copied from the old data folder, so presets, colours, shortcuts and the onboarding flag survive; the old folder is left untouched as a fallback. The update check built into 1.x points at the old repository, which stops serving updates once archived, so 2.0.0 has to be downloaded by hand once; after that the About page updates in place. Code signing is not configured in the current workflow, so an unsigned installer may trigger a Windows SmartScreen warning.
 
 ## Keyboard shortcuts
 
@@ -107,7 +109,7 @@ The app checks for updates itself: a silent check 2.5 s after launch that only r
 A local installer build needs the signing key, because `createUpdaterArtifacts` is enabled and a missing key fails the build outright:
 
 ```powershell
-$env:TAURI_SIGNING_PRIVATE_KEY = Get-Content "$env:USERPROFILE\.tauri\beatupshade-updater.key" -Raw
+$env:TAURI_SIGNING_PRIVATE_KEY = Get-Content "$env:USERPROFILE\.tauri\beatvisor-updater.key" -Raw
 $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
 npm run tauri build -- --bundles nsis
 ```
@@ -119,14 +121,16 @@ CI needs `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` in
 On Windows, settings are stored at:
 
 ```text
-%LOCALAPPDATA%\com.jonlisin.beatupshade\BeatUpShade\settings.json
+%LOCALAPPDATA%\com.jonlisin.beatvisor\BeatVisor\settings.json
 ```
+
+On first launch 2.0.0 copies the document from the old location, `%LOCALAPPDATA%\com.jonlisin.beatupshade\BeatUpShade\settings.json`, and leaves the original in place.
 
 ## FAQ
 
 **Why is the target window list empty?** Make sure the target application is running, then refresh the list. The picker can select other visible windows.
 
-**Why can I not click or drag the shades inside the game?** The game window sits above normal-privilege windows, so an unelevated shade is covered and receives no mouse input. Elevate BeatUpShade: click the shield icon at the top-right of the main window, or right-click the executable and choose **Run as administrator**. The shades then line up with the game window seamlessly and no click back to the desktop is needed.
+**Why can I not click or drag the shades inside the game?** The game window sits above normal-privilege windows, so an unelevated shade is covered and receives no mouse input. Elevate BeatVisor: click the shield icon at the top-right of the main window, or right-click the executable and choose **Run as administrator**. The shades then line up with the game window seamlessly and no click back to the desktop is needed.
 
 **Why are shortcuts not working?** Check that “Enable shortcuts” is turned on. Arrow keys also require a selected, unlocked shade; `-` works only while the main window is active.
 

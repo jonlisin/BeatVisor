@@ -93,7 +93,7 @@ button { cursor: pointer; }
   position: absolute;
   z-index: 1;
   inset: 0;
-  background: url("/beat-up-watermark.svg") repeat;
+  background: url("/beat-visor-watermark.svg") repeat;
   background-size: 226.274px 226.274px;
   background-position: left top;
   opacity: .84;

@@ -87,7 +87,7 @@ body,
   height: 100%;
 }
 
-/* Every BeatUpShade window behaves like a desktop program: chrome text cannot be
+/* Every BeatVisor window behaves like a desktop program: chrome text cannot be
    selected, images and icons are not drag sources, and only real form fields keep
    their native text selection. */
 @layer base {

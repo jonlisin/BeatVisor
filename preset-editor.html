@@ -10,6 +10,7 @@
       (function () {
         try {
           var raw =
+            localStorage.getItem("beat-visor-settings") ||
             localStorage.getItem("beat-up-shade-settings") ||
             localStorage.getItem("screen-shade-settings");
           var theme = raw ? (JSON.parse(raw) || {}).theme : "system";
@@ -31,7 +32,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#101523" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <title>BeatUpShade · 新增预设</title>
+    <title>BeatVisor · 新增预设</title>
     <script type="module" src="/src/preset-editor.tsx" defer></script>
   </head>
   <body>

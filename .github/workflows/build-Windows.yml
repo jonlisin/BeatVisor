@@ -1,5 +1,5 @@
 
-name: Build BeatUpShade Windows Installer
+name: Build BeatVisor Windows Installer
 
 on:
   workflow_dispatch:
@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build:
-    name: Build BeatUpShade Windows x64
+    name: Build BeatVisor Windows x64
     runs-on: windows-latest
 
     steps:
@@ -40,13 +40,13 @@ jobs:
 
       # Smoke build only: updater artifacts (and their signing) are produced by release-Windows.yml,
       # so this workflow overrides `createUpdaterArtifacts` off and needs no signing key.
-      - name: Build BeatUpShade NSIS installer
+      - name: Build BeatVisor NSIS installer
         run: npm run tauri build -- --bundles nsis --config src-tauri/tauri.build.conf.json
 
       - name: Upload Windows installer
         uses: actions/upload-artifact@v7
         with:
-          name: BeatUpShade-Windows-x64-Setup
+          name: BeatVisor-Windows-x64-Setup
           path: src-tauri/target/release/bundle/nsis/*.exe
           if-no-files-found: error
           retention-days: 14

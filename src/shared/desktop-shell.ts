@@ -1,4 +1,4 @@
-// Desktop-shell behaviour shared by every BeatUpShade window (main console, overlay,
+// Desktop-shell behaviour shared by every BeatVisor window (main console, overlay,
 // mini toolbar, preset editor). A desktop program never lets you drag-select its own
 // chrome, never pops a web context menu and has no page to reload, print or search,
 // so all of that is switched off here once per entry. Text fields stay typeable and

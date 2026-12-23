@@ -1,4 +1,4 @@
-// BeatUpShade — Tauri entry point.
+// BeatVisor — Tauri entry point.
 //
 // The original single-file backend is split by responsibility:
 //   state      runtime state shared by the commands and the follower thread
