@@ -156,9 +156,14 @@ pub fn run() {
                 return;
             }
 
-            // Minimizing the main window is a natural moment to bring the mini
-            // toolbar up, when the user asked for it in Settings.
+            // The main console is a fixed 552×552 card. `resizable` has to stay on so
+            // the title-bar drag (startDragging) works, but the window must not be
+            // stretched by its edges: clamp any Resized event back to the fixed size.
             if let WindowEvent::Resized(_) = event {
+                let size = window.inner_size().unwrap_or_default();
+                if size.width != 552 || size.height != 552 {
+                    let _ = window.set_size(tauri::LogicalSize::new(552.0, 552.0));
+                }
                 if window.is_minimized().unwrap_or(false)
                     && setting_flag(window.app_handle(), "miniToolbarAutoShowOnMinimize")
                 {

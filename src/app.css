@@ -200,6 +200,28 @@ html[data-theme="light"] .admin-shield:enabled:hover {
   color: #382ea8;
 }
 
+/* Header drag surface: every non-button part of the title bar moves the window.
+   The whole header carries a grab cursor; interactive children restore their own
+   pointer, so a button still shows the normal hand/arrow instead of the grab hand. */
+.header-drag {
+  cursor: grab;
+}
+
+.header-drag:active {
+  cursor: grabbing;
+}
+
+.header-drag button,
+.header-drag [role="group"],
+.header-drag [role="listbox"],
+.header-drag [role="option"] {
+  cursor: pointer;
+}
+
+.header-drag button:disabled {
+  cursor: not-allowed;
+}
+
 /* Window controls in the header (the frameless window has no system buttons). */
 .win-btn {
   display: grid;

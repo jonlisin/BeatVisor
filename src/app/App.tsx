@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useReducer, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import {
   GlassButton,
   GlassTabs,
@@ -94,6 +94,16 @@ export function App() {
     }
   }, []);
   const { settings, actions } = b;
+  // Drag the window by its head. The header is the drag surface: a press on a real
+  // control (button / menu / input) stays a click and bails before dragging.
+  const beginCaptionDrag = useCallback(
+    (event: ReactPointerEvent<HTMLElement>) => {
+      if (event.button !== 0 || !isTauri) return;
+      if (event.target instanceof Element && event.target.closest("button, a, [role='option'], input, select, textarea")) return;
+      void getCurrentWindow().startDragging().catch(() => undefined);
+    },
+    [],
+  );
   const fileInputRef = useRef<HTMLInputElement>(null);
   // Set once the launch check finds something newer: drives the red dot on the
   // 关于 tab and the highlight on its install button.
@@ -180,11 +190,14 @@ export function App() {
 
   return (
     <main className="app-shell">
-      {/* The frameless window is moved by its title bar. The drag attribute sits on the
+      {/* The frameless window is moved by its title bar. The drag region sits on the
           mark, the title block and the empty band between them and the controls — never
-          on an element that wraps a button, so a click on minimise / close can only be
-          a click. */}
-      <header className="flex items-center gap-3 pb-0">
+          on an element that wraps a button, so a click on minimise / close stays a
+          click. */}
+      <header
+        className="flex items-center gap-3 pb-0 header-drag"
+        onPointerDown={beginCaptionDrag}
+      >
         {/* The mark is the shipped app icon, not a letter tile: what the user sees
             here matches the taskbar, the tray and the installer. The art carries its
             own silhouette, so it is placed unclipped and unadorned. */}
@@ -192,16 +205,15 @@ export function App() {
           src={appIcon}
           alt=""
           draggable={false}
-          data-tauri-drag-region
           className="logo-tile h-10 w-10 shrink-0 object-contain"
         />
-        <div data-tauri-drag-region>
+        <div>
           <h1 className="text-[16px] font-extrabold tracking-tight">{t("激舞挡板 BeatVisor")}</h1>
           <p className="mt-0.5 text-[12px] text-[color:var(--tx-3)]">{t("精准遮挡 · 专注视野 · 实时跟随")}</p>
         </div>
         {/* Empty band between the title and the controls: the part of the header a
             pointer reaches for when it means to move the window. */}
-        <div className="flex-1 self-stretch" data-tauri-drag-region aria-hidden="true" />
+        <div className="flex-1 self-stretch" aria-hidden="true" />
         <div className="flex shrink-0 flex-col items-end gap-[3px]">
           <div className="flex items-center gap-1.5">
             <button
