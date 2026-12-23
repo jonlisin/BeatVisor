@@ -1,0 +1,15 @@
+{
+  "version": "2.0.0",
+  "notes": "Draft: the real notes come from release/notes.md before the release is published.",
+  "pub_date": "2026-12-23T13:02:23.908Z",
+  "platforms": {
+    "windows-x86_64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTR0dZQ2NWMGd5ekxNM1JxaDhSMzU1U3UyMXBadExOR3hSM2dvMWY5N1pYYTU3Z2tSTjlMQWltanJFaTlOT1RhMVNwUzRMSzhJQWU3L0NGamI5eHNBMFJPdVJmSUdmNHdrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MDMwOTQwCWZpbGU6QmVhdFZpc29yXzIuMC4wX3g2NC1zZXR1cC5leGUJdmVyc2lvbjoyLjAuMAoxdUNqbHNzRXFONDBWWXN0ZDQ1cUNRYmQxcTVmNWJqSldyNHFnZUM1Nzd6VFpxZHh6NmVSWFpjSDVzL3cvNGgwUUkxWEh2SDRVRytUNlNrWkhJT0RBQT09Cg==",
+      "url": "https://api.github.com/repos/jonlisin/BeatVisor/releases/assets/928071165"
+    },
+    "windows-x86_64-nsis": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTR0dZQ2NWMGd5ekxNM1JxaDhSMzU1U3UyMXBadExOR3hSM2dvMWY5N1pYYTU3Z2tSTjlMQWltanJFaTlOT1RhMVNwUzRMSzhJQWU3L0NGamI5eHNBMFJPdVJmSUdmNHdrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MDMwOTQwCWZpbGU6QmVhdFZpc29yXzIuMC4wX3g2NC1zZXR1cC5leGUJdmVyc2lvbjoyLjAuMAoxdUNqbHNzRXFONDBWWXN0ZDQ1cUNRYmQxcTVmNWJqSldyNHFnZUM1Nzd6VFpxZHh6NmVSWFpjSDVzL3cvNGgwUUkxWEh2SDRVRytUNlNrWkhJT0RBQT09Cg==",
+      "url": "https://api.github.com/repos/jonlisin/BeatVisor/releases/assets/928071165"
+    }
+  }
+}
