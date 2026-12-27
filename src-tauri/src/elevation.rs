@@ -74,6 +74,15 @@ mod win {
         fn GetCurrentProcess() -> isize;
     }
 
+    /// `TOKEN_INFORMATION_CLASS` values used below. `TokenElevation` is 20 — the
+    /// old code passed 2, which is `TokenGroups`; that query fails with
+    /// ERROR_INSUFFICIENT_BUFFER for a 4-byte buffer, so a genuinely elevated
+    /// process was reported as standard: the header shield stayed clickable and
+    /// the compatibility check said "standard privileges".
+    const TOKEN_ELEVATION: u32 = 20;
+    const TOKEN_ELEVATION_TYPE: u32 = 18;
+    const ELEVATION_TYPE_FULL: u32 = 2;
+
     /// Whether the current process runs with an elevated (administrator) token.
     pub fn is_elevated() -> bool {
         let mut token: isize = 0;
@@ -81,19 +90,38 @@ mod win {
         if unsafe { OpenProcessToken(GetCurrentProcess(), 0x0008, &mut token) } == 0 {
             return false;
         }
-        // TokenElevation = 2
+
+        // Primary signal: the elevation flag on the token itself.
         let mut elevation: u32 = 0;
         let mut len: u32 = 0;
         let ok = unsafe {
             GetTokenInformation(
                 token,
-                2,
+                TOKEN_ELEVATION,
                 &mut elevation as *mut u32 as *mut u8,
                 4,
                 &mut len,
             )
         };
-        let elevated = ok != 0 && elevation != 0;
+        let mut elevated = ok != 0 && elevation != 0;
+
+        // Fallback for a token whose elevation flag cannot be read: an
+        // unrestricted administrator token is still an elevated session.
+        if ok == 0 {
+            let mut kind: u32 = 0;
+            let mut len: u32 = 0;
+            let ok = unsafe {
+                GetTokenInformation(
+                    token,
+                    TOKEN_ELEVATION_TYPE,
+                    &mut kind as *mut u32 as *mut u8,
+                    4,
+                    &mut len,
+                )
+            };
+            elevated = ok != 0 && kind == ELEVATION_TYPE_FULL;
+        }
+
         unsafe { CloseHandle(token) };
         elevated
     }
