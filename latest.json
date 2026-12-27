@@ -1,15 +1,15 @@
 {
-  "version": "2.0.1",
+  "version": "2.0.2",
   "notes": "Draft: the real notes come from release/notes.md before the release is published.",
-  "pub_date": "2026-12-23T14:16:42.534Z",
+  "pub_date": "2026-12-27T11:07:07.478Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTR0dZQ2NWMGd5elAzSEZhc0lZSExLdW5sc3VCNnpaRzJvUkloZ3dGTDNtRnBYNk1sZVVQWWdCU1NkdkJ1TFhYREw3a09uMEZ1WWlWcTkvanlYTVp5eG5KdWpjZDZsZXdrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MDM1Mzk5CWZpbGU6QmVhdFZpc29yXzIuMC4xX3g2NC1zZXR1cC5leGUJdmVyc2lvbjoyLjAuMQp3eU1IbWxpV1RnSmJrbjk1QTBQL1dGQUFQWno4em5nMnhoRUlIZzNzOWlRZ0JKNVVoZm02Z3VmWEdMWmEvN1h5VlpKc3hWRGRjZ2loV3VuY2NaUXJCZz09Cg==",
-      "url": "https://api.github.com/repos/jonlisin/BeatVisor/releases/assets/928441856"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTR0dZQ2NWMGd5ekN6c0JLSFJkdlNzV1YyeU9VSXZQMHo3R1NDcldPNlFZcndVd0tYekg2ZlRERHN6T05YRmpDOGJQaXF1dHFCa3U5QzJWUE11UElOckIvK24zNSthRUF3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MzY5NjI0CWZpbGU6QmVhdFZpc29yXzIuMC4yX3g2NC1zZXR1cC5leGUJdmVyc2lvbjoyLjAuMgp4a2xkUWhmSk02SldDNm1ocFg4TXU2OFV6azJ0SEVua2xmZ1dEUHo4RVg5ZFBkSGU4WXNRbm1IazhhbU1MS05jZHFuUWR5aGZGRGI3WjlVRE5aaFVEUT09Cg==",
+      "url": "https://api.github.com/repos/jonlisin/BeatVisor/releases/assets/951798480"
     },
     "windows-x86_64-nsis": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTR0dZQ2NWMGd5elAzSEZhc0lZSExLdW5sc3VCNnpaRzJvUkloZ3dGTDNtRnBYNk1sZVVQWWdCU1NkdkJ1TFhYREw3a09uMEZ1WWlWcTkvanlYTVp5eG5KdWpjZDZsZXdrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MDM1Mzk5CWZpbGU6QmVhdFZpc29yXzIuMC4xX3g2NC1zZXR1cC5leGUJdmVyc2lvbjoyLjAuMQp3eU1IbWxpV1RnSmJrbjk1QTBQL1dGQUFQWno4em5nMnhoRUlIZzNzOWlRZ0JKNVVoZm02Z3VmWEdMWmEvN1h5VlpKc3hWRGRjZ2loV3VuY2NaUXJCZz09Cg==",
-      "url": "https://api.github.com/repos/jonlisin/BeatVisor/releases/assets/928441856"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTR0dZQ2NWMGd5ekN6c0JLSFJkdlNzV1YyeU9VSXZQMHo3R1NDcldPNlFZcndVd0tYekg2ZlRERHN6T05YRmpDOGJQaXF1dHFCa3U5QzJWUE11UElOckIvK24zNSthRUF3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MzY5NjI0CWZpbGU6QmVhdFZpc29yXzIuMC4yX3g2NC1zZXR1cC5leGUJdmVyc2lvbjoyLjAuMgp4a2xkUWhmSk02SldDNm1ocFg4TXU2OFV6azJ0SEVua2xmZ1dEUHo4RVg5ZFBkSGU4WXNRbm1IazhhbU1MS05jZHFuUWR5aGZGRGI3WjlVRE5aaFVEUT09Cg==",
+      "url": "https://api.github.com/repos/jonlisin/BeatVisor/releases/assets/951798480"
     }
   }
 }
