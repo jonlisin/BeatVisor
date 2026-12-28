@@ -166,6 +166,21 @@ if (isTauri) {
     root.classList.toggle("mask-selected-right", payload === "right");
   });
 
+  // A click on a shade can hand this window the keyboard. The global hook covers the
+  // in-game case, so arrows pressed while this window owns the keyboard are forwarded
+  // as width changes here instead of being swallowed by the webview.
+  window.addEventListener("keydown", (event) => {
+    if (settings.locked) return;
+    const wider = event.key === "ArrowUp" || event.key === "ArrowRight";
+    const narrower = event.key === "ArrowDown" || event.key === "ArrowLeft";
+    if (!wider && !narrower) return;
+    event.preventDefault();
+    const width = clampMaskWidth(settings.width + (wider ? 1 : -1));
+    emitTauri(events.widthControlAdjusted, width).catch((error: unknown) => {
+      console.error("同步挡板宽度失败：", error);
+    });
+  });
+
   void listenTauri<void>(events.temporaryRuler, () => {
     root.classList.add("mask-ruler-temporary");
     if (temporaryRulerTimer !== null) clearTimeout(temporaryRulerTimer);
