@@ -651,20 +651,21 @@ export function useBeatVisor() {
       }
       if (!isTauri && event.key === "F3") applyAction("toggle-overlay");
       // All four arrows resize the shades horizontally: up and right longer, down
-      // and left shorter. Height is left to the Appearance page.
-      if (event.key === "ArrowUp" || event.key === "ArrowRight") {
-        if (selectedMaskRef.current) event.preventDefault();
-        if (!isTauri) applyAction("increase-width");
-      }
-      if (event.key === "ArrowDown" || event.key === "ArrowLeft") {
-        if (selectedMaskRef.current) event.preventDefault();
-        if (!isTauri) applyAction("decrease-width");
-      }
-      // With no shade selected the arrows do nothing at all, which reads as a
-      // broken shortcut. Say what is missing instead of staying silent.
-      if (isTauri && !selectedMaskRef.current && overlayVisibleRef.current
-        && /^Arrow(Up|Down|Left|Right)$/.test(event.key)) {
-        setStatus(t("先点选挡板两侧边缘，再用方向键调节"));
+      // and left shorter. Height is left to the Appearance page. This also runs in
+      // Tauri: the global hook only nudges the shades while another program is in
+      // front, so a selected shade has to be served here whenever one of the app's
+      // own windows holds the keyboard — otherwise the key was swallowed silently.
+      const wider = event.key === "ArrowUp" || event.key === "ArrowRight";
+      const narrower = event.key === "ArrowDown" || event.key === "ArrowLeft";
+      if (wider || narrower) {
+        if (selectedMaskRef.current && !settingsRef.current.locked) {
+          event.preventDefault();
+          applyAction(wider ? "increase-width" : "decrease-width");
+        } else if (isTauri && !selectedMaskRef.current && overlayVisibleRef.current) {
+          // With no shade selected the arrows do nothing at all, which reads as a
+          // broken shortcut. Say what is missing instead of staying silent.
+          setStatus(t("先点选挡板两侧边缘，再用方向键调节"));
+        }
       }
       if (matchesBinding(event, settingsRef.current.shortcuts.toggleLock)) applyAction("toggle-lock");
     };
