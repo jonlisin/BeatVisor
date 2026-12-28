@@ -42,6 +42,21 @@ body {
     linear-gradient(158deg, rgba(48, 56, 82, 0.95), rgba(25, 31, 49, 0.955) 54%, rgba(13, 17, 28, 0.96));
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16);
   isolation: isolate;
+  transition: opacity 0.45s ease, filter 0.45s ease;
+}
+
+/* Idle: five seconds without an interaction, the slab steps back — still legible, but it no
+   longer competes with the game. Penetration of the touch is not affected, so a click wakes it
+   on the way in. Height is untouched, so the window never jumps when it fades. */
+.mini-bar[data-idle="true"] {
+  opacity: 0.5;
+  filter: saturate(0.6);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mini-bar {
+    transition: none;
+  }
 }
 
 /* The lit top edge of the glass and a faint inner sheen along the bottom, both inside the rim. */

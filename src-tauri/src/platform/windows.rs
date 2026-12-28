@@ -232,15 +232,15 @@ unsafe extern "system" fn keyboard_hook(code: i32, message: usize, data: isize) 
     };
     if should_consume {
         if let Ok(mut interaction) = state.interaction.lock() {
-            let old = (interaction.width, interaction.height);
+            let old_width = interaction.width;
+            // All four arrows widen or narrow the shades: up and right longer, down
+            // and left shorter. Height is set on the Appearance page only.
             match vk {
-                0x25 => interaction.width = interaction.width.saturating_sub(1).max(20),
-                0x27 => interaction.width = interaction.width.saturating_add(1).min(500),
-                0x26 => interaction.height = interaction.height.saturating_add(1).min(250),
-                0x28 => interaction.height = interaction.height.saturating_sub(1).max(150),
+                0x26 | 0x27 => interaction.width = interaction.width.saturating_add(1).min(500),
+                0x25 | 0x28 => interaction.width = interaction.width.saturating_sub(1).max(20),
                 _ => {}
             }
-            if old != (interaction.width, interaction.height) {
+            if old_width != interaction.width {
                 crate::state::touch_activity(state.as_ref());
                 HOOK_ADJUSTED.store(true, std::sync::atomic::Ordering::SeqCst);
             }

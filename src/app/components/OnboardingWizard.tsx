@@ -121,7 +121,7 @@ export function OnboardingWizard({
             </p>
             <ul className="flex flex-col gap-1 text-[12px] leading-snug text-[color:var(--tx-1)]">
               <li>{t("· 更换或重开游戏窗口后无需重新选择，挡板会自动跟随")}</li>
-              <li>{t("· 选中挡板后可用方向键调整宽度与高度，5 秒无操作自动取消选中")}</li>
+              <li>{t("· 选中挡板后可用方向键调整宽度：↑ 与 → 加长，↓ 与 ← 缩短；5 秒无操作自动取消选中")}</li>
             </ul>
             <div className="mt-0.5 flex items-center gap-2">
               <PlainPill onClick={onSelectWindow}>{t("点选窗口")}</PlainPill>

@@ -381,16 +381,6 @@ export function useBeatVisor() {
         update({ width: 20 });
         setStatus(t("挡板宽度已缩至最短：20 px"));
         break;
-      case "increase-height":
-        if (selectedMaskRef.current && !current.locked) {
-          update({ height: Math.min(250, current.height + 1) });
-        }
-        break;
-      case "decrease-height":
-        if (selectedMaskRef.current && !current.locked) {
-          update({ height: Math.max(150, current.height - 1) });
-        }
-        break;
       case "increase-width":
         if (selectedMaskRef.current && !current.locked) {
           update({ width: Math.min(MASK_WIDTH_MAX, current.width + 1) });
@@ -660,10 +650,16 @@ export function useBeatVisor() {
         applyAction("minimize-width");
       }
       if (!isTauri && event.key === "F3") applyAction("toggle-overlay");
-      if (event.key === "ArrowUp") { if (selectedMaskRef.current) event.preventDefault(); if (!isTauri) applyAction("increase-height"); }
-      if (event.key === "ArrowDown") { if (selectedMaskRef.current) event.preventDefault(); if (!isTauri) applyAction("decrease-height"); }
-      if (event.key === "ArrowLeft") { if (selectedMaskRef.current) event.preventDefault(); if (!isTauri) applyAction("decrease-width"); }
-      if (event.key === "ArrowRight") { if (selectedMaskRef.current) event.preventDefault(); if (!isTauri) applyAction("increase-width"); }
+      // All four arrows resize the shades horizontally: up and right longer, down
+      // and left shorter. Height is left to the Appearance page.
+      if (event.key === "ArrowUp" || event.key === "ArrowRight") {
+        if (selectedMaskRef.current) event.preventDefault();
+        if (!isTauri) applyAction("increase-width");
+      }
+      if (event.key === "ArrowDown" || event.key === "ArrowLeft") {
+        if (selectedMaskRef.current) event.preventDefault();
+        if (!isTauri) applyAction("decrease-width");
+      }
       // With no shade selected the arrows do nothing at all, which reads as a
       // broken shortcut. Say what is missing instead of staying silent.
       if (isTauri && !selectedMaskRef.current && overlayVisibleRef.current

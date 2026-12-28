@@ -530,8 +530,7 @@ export function App() {
                     onCapture={(binding) => actions.setShortcut(action, binding)}
                   />
                 ))}
-                <ShortcutRow label={t("选中挡板后调整宽度")} keys="← / →" />
-                <ShortcutRow label={t("选中挡板后调整高度")} keys="↑ / ↓" />
+                <ShortcutRow label={t("选中挡板后调整宽度")} keys="↑ / → / ↓ / ←" />
               </div>
               <div className="mt-1.5 border-t border-[color:var(--line-1)] pt-1.5">
                 <Switch
@@ -545,7 +544,7 @@ export function App() {
                     `shell-hint-flush` turns off the balancing used elsewhere, which would
                     otherwise keep splitting these into two half-width lines. */}
                 <p className="shell-hint shell-hint-flush">
-                  {t("点击按键框后按新组合键；方向键固定用于微调挡板。")}{" "}
+                  {t("点击按键框后按新组合键；四个方向键固定用于调整挡板宽度。")}{" "}
                   {t("F3、F4、Esc、Ctrl+N 与 F12 在游戏窗口下同样可用。")}
                 </p>
               </div>

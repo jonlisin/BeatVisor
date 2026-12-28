@@ -30,6 +30,9 @@ const CHIP_GAP = 5;
 const MAX_PER_ROW = 10;
 /** The window never gets smaller than its two rows. */
 const MIN_HEIGHT = 104;
+/** After this long without an interaction the slab fades back so it stops competing
+ *  with the game; any pointer movement or shade adjustment brings it back. */
+const IDLE_AFTER_MS = 5000;
 
 /** Vertical metrics of the slab, mirrored from mini-toolbar.css. */
 const BAR_PADDING_Y = 20; // 10 top + 10 bottom
@@ -64,6 +67,38 @@ function MiniToolbar() {
   const [expanded, setExpanded] = useState(false);
   const [dragging, setDragging] = useState<number | null>(null);
   const [dragOver, setDragOver] = useState<number | null>(null);
+
+  // Idle: the slab fades back after a few seconds without an interaction, and wakes on the
+  // next pointer move, click, wheel, focus or shade adjustment pushed from another window.
+  const [idle, setIdle] = useState(false);
+  const idleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const wake = useCallback(() => {
+    setIdle(false);
+    if (idleTimer.current !== null) clearTimeout(idleTimer.current);
+    idleTimer.current = setTimeout(() => {
+      idleTimer.current = null;
+      setIdle(true);
+    }, IDLE_AFTER_MS);
+  }, []);
+
+  useEffect(() => {
+    wake();
+    const signals = ["pointermove", "pointerdown", "pointerenter", "wheel", "keydown", "focus"] as const;
+    const handler = () => wake();
+    signals.forEach((name) => window.addEventListener(name, handler, { passive: true }));
+    // Reopening the window with F12 must not bring it back already dimmed.
+    const onVisibility = () => {
+      if (document.visibilityState !== "hidden") wake();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      signals.forEach((name) => window.removeEventListener(name, handler));
+      document.removeEventListener("visibilitychange", onVisibility);
+      if (idleTimer.current !== null) clearTimeout(idleTimer.current);
+      idleTimer.current = null;
+    };
+  }, [wake]);
 
   // The settings push re-applies the locale in the store; this redraws the labels.
   useEffect(() => subscribeLocale(refresh), []);
@@ -327,15 +362,19 @@ function MiniToolbar() {
     let disposed = false;
     let off: (() => void) | undefined;
     void listenTauri<Settings>(events.settings, (payload) => {
+      // A width or height change means the shades were just nudged (arrow keys, slider,
+      // preset or edge drag), so the bar should be readable again.
+      const shadesAdjusted = payload.width !== settings.width || payload.height !== settings.height;
       Object.assign(settings, payload);
       store.applyRoot();
       refresh();
+      if (shadesAdjusted) wake();
     }).then((fn) => { if (disposed) fn(); else off = fn; });
     return () => {
       disposed = true;
       off?.();
     };
-  }, []);
+  }, [wake]);
 
   useEffect(() => {
     void store.load().then(() => refresh());
@@ -398,7 +437,7 @@ function MiniToolbar() {
   const ascending = settings.presetSort === "width-ascending";
 
   return (
-    <div className="mini-bar" ref={barRef} data-expanded={expanded ? "true" : "false"}>
+    <div className="mini-bar" ref={barRef} data-expanded={expanded ? "true" : "false"} data-idle={idle ? "true" : "false"}>
       <div className="mini-row mini-row-main" ref={mainRowRef}>
         <div
           className="mini-brand"
