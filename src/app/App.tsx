@@ -365,7 +365,7 @@ export function App() {
                 </div>
                 <div className="mt-3 flex gap-2">
                   <GlassButton size="sm" className="h-8 flex-1 btn-label" onClick={actions.pickWindow}>{t("点选窗口")}</GlassButton>
-                  <GlassButton size="sm" className="h-8 flex-1 btn-label" onClick={() => void actions.loadTargetWindows()}>{t("刷新")}</GlassButton>
+                  <GlassButton size="sm" className="h-8 flex-1 btn-label" onClick={() => void actions.refreshTargetWindows()}>{t("刷新")}</GlassButton>
                 </div>
                 <p className="shell-hint hint-pair">
                   <span>{t("优先识别 audition.exe 与 BeatWorld.exe")}</span>

@@ -10,7 +10,7 @@ The main settings window is built with React 19 and Tailwind CSS v4 on top of a 
 
 ## Features
 
-- Finds `audition.exe` and `BeatWorld.exe` first; choose another target from the window list or use the window picker.
+- Finds `audition.exe` and `BeatWorld.exe` first; choose another target from the window list or use the window picker. Refresh re-detects: while nothing is followed it selects `audition.exe`, falling back to `BeatWorld.exe`, and leaves an existing choice alone.
 - Follows the target window and supports showing, hiding, locking, and interactively adjusting the shades.
 - Opt-in elevation: a normal double-click starts unelevated, and the shield icon in the header relaunches it elevated in one click when the shades need to sit above the game window.
 - Adjusts symmetric shade width, height, and vertical position; includes width presets, preset sorting, and a mini floating toolbar.

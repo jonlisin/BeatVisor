@@ -243,6 +243,40 @@ export function useBeatVisor() {
     }
   }, [loadTargetWindows, syncOverlayVisible]);
 
+  // Refresh is also the re-detect button: while nothing is being followed — a fresh
+  // window list, or the followed game was restarted and its handle is gone — the
+  // preferred processes are picked straight away, audition.exe first, BeatWorld.exe
+  // second. An existing choice is left untouched.
+  const refreshTargetWindows = useCallback(async () => {
+    if (!isTauri) return;
+    try {
+      const windows = await invokeTauri<TargetWindow[]>(commands.listTargetWindows);
+      const following = windows.find((item) => item.selected);
+      // The backend sorts audition.exe ahead of BeatWorld.exe, so the first
+      // default window is the preferred one.
+      const preferred = windows.find((item) => item.isDefault);
+      if (following) {
+        await loadTargetWindows();
+        return;
+      }
+      if (preferred) {
+        await invokeTauri(commands.selectTargetWindow, { handle: preferred.handle });
+        overlayVisibleRef.current = true;
+        syncOverlayVisible(true);
+        await loadTargetWindows();
+        return;
+      }
+      setTargetWindows(windows);
+      setStatus(
+        windows.length === 0
+          ? t("未发现可用窗口，请先启动游戏并刷新列表")
+          : t("未发现 audition.exe 或 BeatWorld.exe，请手动选择窗口"),
+      );
+    } catch (error) {
+      setStatus(t("读取窗口列表失败：{msg}", { msg: describeError(error) }));
+    }
+  }, [loadTargetWindows, syncOverlayVisible]);
+
   const recordPresetUse = useCallback((index: number) => {
     const current = settingsRef.current;
     const preset = current.presets[index];
@@ -709,6 +743,7 @@ export function useBeatVisor() {
       schedulePersist,
       setOverlayVisible,
       loadTargetWindows,
+      refreshTargetWindows,
       selectTargetWindow,
       applyAction,
       pickWindow,
