@@ -546,7 +546,7 @@ export function App() {
                     otherwise keep splitting these into two half-width lines. */}
                 <p className="shell-hint shell-hint-flush">
                   {t("点击按键框后按新组合键；方向键固定用于微调挡板。")}{" "}
-                  {t("F3、Esc、Ctrl+N 与 F12 在游戏窗口下同样可用。")}
+                  {t("F3、F4、Esc、Ctrl+N 与 F12 在游戏窗口下同样可用。")}
                 </p>
               </div>
             </GlassCard>

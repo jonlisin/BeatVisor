@@ -64,6 +64,7 @@ export const commands = {
 export const events = {
   settings: "shade-settings",
   temporaryRuler: "show-temporary-ruler",
+  rulerHold: "hold-ruler",
   maskSelected: "mask-selected",
   maskWidthDragged: "mask-width-dragged",
   maskWidthDragFinished: "mask-width-drag-finished",

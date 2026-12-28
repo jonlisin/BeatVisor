@@ -19,7 +19,7 @@ export type WidthPreset = {
 
 export type PresetSortMode = "usage" | "manual" | "width-ascending" | "width-descending";
 
-export type ShortcutAction = "toggleOverlay" | "minimizeWidth" | "addPreset" | "toggleMiniToolbar" | "toggleLock";
+export type ShortcutAction = "toggleOverlay" | "minimizeWidth" | "addPreset" | "toggleMiniToolbar" | "toggleRuler" | "toggleLock";
 
 /** Light, dark, or follow the operating system. */
 export type ThemeMode = "system" | "light" | "dark";
@@ -95,6 +95,7 @@ export const defaults: Settings = {
     minimizeWidth: "Esc",
     addPreset: "Ctrl+N",
     toggleMiniToolbar: "F12",
+    toggleRuler: "F4",
     toggleLock: "-",
   },
   onboardingDone: false,
@@ -112,6 +113,7 @@ export const SHORTCUT_ACTIONS: ShortcutAction[] = [
   "minimizeWidth",
   "addPreset",
   "toggleMiniToolbar",
+  "toggleRuler",
   "toggleLock",
 ];
 
@@ -120,6 +122,7 @@ export const SHORTCUT_LABELS: Record<ShortcutAction, string> = {
   minimizeWidth: "挡板缩至最短宽度",
   addPreset: "添加或覆盖宽度预设",
   toggleMiniToolbar: "显示 / 隐藏悬浮条",
+  toggleRuler: "显示 / 隐藏刻度",
   toggleLock: "锁定 / 解锁挡板位置",
 };
 
@@ -132,6 +135,7 @@ export const GLOBAL_SHORTCUT_ACTIONS: ShortcutAction[] = [
   "minimizeWidth",
   "addPreset",
   "toggleMiniToolbar",
+  "toggleRuler",
 ];
 
 export const SHORTCUT_BACKEND_IDS: Record<string, ShortcutAction> = {
@@ -139,6 +143,7 @@ export const SHORTCUT_BACKEND_IDS: Record<string, ShortcutAction> = {
   "minimize-width": "minimizeWidth",
   "add-preset": "addPreset",
   "toggle-mini-toolbar": "toggleMiniToolbar",
+  "toggle-ruler": "toggleRuler",
 };
 
 /** Map UI bindings onto the action ids the backend registers. */

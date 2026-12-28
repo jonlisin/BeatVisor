@@ -27,7 +27,7 @@ The main settings window is built with React 19 and Tailwind CSS v4 on top of a 
 - Up to 30 width presets; `Ctrl + N` or the Add button opens a separate preset editor window — a frameless card dismissed with `✕` or `Esc` — that adds a new preset or replaces an existing one. Double-clicking an unlocked preset on the mini toolbar opens that same window pre-filled with the preset, so its name and width can be edited in place.
 - The mini toolbar uses the glass style, shows at most 10 presets in one row, and folds the rest behind a `+N` button; expanding adapts the window height to the rows shown, and the bottom-right handle resizes it manually.
 - Customizes color, opacity, solid-color mode, and image backgrounds. Supported image formats are PNG, SVG, JPEG, WebP, GIF, and BMP; each image must be no larger than 1.5 MB.
-- A fixed 300 px width ruler with 10 segments, two tick levels, and labels 1–10 appears while a shade is selected, or for about 3 seconds after applying a preset or adjusting width.
+- A fixed 300 px width ruler with 10 segments, two tick levels, and labels 1–10 appears while a shade is selected, or for about 3 seconds after applying a preset or adjusting width; `F4` keeps it on both sides, or hides it again, for comparing widths in game.
 - Checks for updates itself: a silent check 2.5 s after launch that only speaks up when a newer release exists, plus a one-click download-install-relaunch flow on the About page, verified with minisign signatures.
 - One instance at a time: launching again brings the running window to the front, and an administrator launch takes over and lets the standard instance exit.
 - Saves settings locally and attempts to migrate settings from the previous browser `localStorage` on first launch.
@@ -68,11 +68,12 @@ Each release's notes live on the [GitHub Releases](https://github.com/jonlisin/B
 | `Esc` | Set shade width to the minimum, 20 px | Yes, system-wide |
 | `Ctrl + N` | Add or replace a width preset | Yes, system-wide |
 | `F12` | Show or hide the mini floating toolbar | Yes, system-wide |
+| `F4` | Show or hide the 300 px width ruler | Yes, system-wide |
 | `-` | Lock or unlock while the main window is active | Yes, window-scoped |
 | `←` / `→` | Adjust width after selecting a shade | No |
 | `↑` / `↓` | Adjust height after selecting a shade | No |
 
-Click a keycap on the Shortcuts page and press the new combination to rebind; press `Esc` to cancel recording. The arrow keys are owned by the shade tweak, so they stay fixed. `F3` and `Ctrl + N` are registered as system hotkeys, while `Esc` and `F12` are read from a low-level keyboard hook: Windows keeps `F12` for debuggers, and an OS-level `Esc` would never reach the game. Both stay available while the game window is in front. Combinations that collide with another action are rejected, a registration lost to another program is reported in the status bar and retried in the background.
+Click a keycap on the Shortcuts page and press the new combination to rebind; press `Esc` to cancel recording. The arrow keys are owned by the shade tweak, so they stay fixed. `F3`, `F4` and `Ctrl + N` are registered as system hotkeys, while `Esc` and `F12` are read from a low-level keyboard hook: Windows keeps `F12` for debuggers, and an OS-level `Esc` would never reach the game. Both stay available while the game window is in front. Combinations that collide with another action are rejected, a registration lost to another program is reported in the status bar and retried in the background.
 
 Turning “Enable shortcuts” off releases the keys back to Windows. Arrow-key adjustments require a selected, unlocked shade and are captured globally, so the main window does not need to be focused. The selection clears after 5 seconds of inactivity.
 

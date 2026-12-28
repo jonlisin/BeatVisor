@@ -2,7 +2,7 @@
 //
 // The arrow-key mask tweaks run on a low-level keyboard hook and the "-" lock
 // toggle only applies while the main window is focused, so neither is managed
-// here. Four actions are system-wide, but only two of them go through
+// here. Five actions are system-wide, but only three of them go through
 // `RegisterHotKey`: F12 is reserved by Windows for debuggers, and Esc would be
 // swallowed from the game if the OS claimed it, so both are matched on the
 // keyboard hook instead (see `hook_bindings`).
@@ -19,13 +19,15 @@ pub const ACTION_TOGGLE_OVERLAY: &str = "toggle-overlay";
 pub const ACTION_MINIMIZE_WIDTH: &str = "minimize-width";
 pub const ACTION_ADD_PRESET: &str = "add-preset";
 pub const ACTION_TOGGLE_MINI_TOOLBAR: &str = "toggle-mini-toolbar";
+pub const ACTION_TOGGLE_RULER: &str = "toggle-ruler";
 
 /// System-wide actions in registration order.
-pub const GLOBAL_ACTIONS: [&str; 4] = [
+pub const GLOBAL_ACTIONS: [&str; 5] = [
     ACTION_TOGGLE_OVERLAY,
     ACTION_MINIMIZE_WIDTH,
     ACTION_ADD_PRESET,
     ACTION_TOGGLE_MINI_TOOLBAR,
+    ACTION_TOGGLE_RULER,
 ];
 
 /// Actions the keyboard hook owns: never registered with `RegisterHotKey`, so the
@@ -38,6 +40,7 @@ pub fn default_binding(action: &str) -> &'static str {
         ACTION_MINIMIZE_WIDTH => "Esc",
         ACTION_ADD_PRESET => "Ctrl+N",
         ACTION_TOGGLE_MINI_TOOLBAR => "F12",
+        ACTION_TOGGLE_RULER => "F4",
         _ => "",
     }
 }

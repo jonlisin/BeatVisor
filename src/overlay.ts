@@ -175,6 +175,11 @@ if (isTauri) {
     }, 3000);
   });
 
+  // The F4 shortcut pins both rulers on screen until it is pressed again.
+  void listenTauri<boolean>(events.rulerHold, (payload) => {
+    root.classList.toggle("mask-ruler-hold", payload === true);
+  });
+
   void listenTauri<boolean>(events.windowPickerMode, (payload) => {
     root.classList.toggle("window-picker-active", payload);
     root.classList.remove("window-picker-has-highlight");

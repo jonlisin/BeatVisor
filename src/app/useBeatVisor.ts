@@ -66,6 +66,9 @@ export function useBeatVisor() {
   settingsRef.current = settings;
   const overlayVisibleRef = useRef(false);
   const selectedMaskRef = useRef<string | null>(null);
+  // Whether the F4 shortcut is holding both rulers on screen. Runtime only: the
+  // toggle is a view switch, so it is deliberately not written to the settings file.
+  const rulerHoldRef = useRef(false);
   const targetWindowsInitialized = useRef(false);
   const transientSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const interactionAdjustFrame = useRef<number | null>(null);
@@ -409,6 +412,17 @@ export function useBeatVisor() {
       case "add-preset":
         openPresetEditor();
         break;
+      case "toggle-ruler": {
+        // The F4 switch pins both rulers on the shade edges until it is pressed
+        // again, so the 300 px reference can be read in game without first
+        // selecting a shade. It overrides the "auto show while selecting" setting
+        // for as long as it is on, but never rewrites it.
+        const hold = !rulerHoldRef.current;
+        rulerHoldRef.current = hold;
+        if (isTauri) emitTauri(events.rulerHold, hold).catch(() => undefined);
+        setStatus(hold ? t("刻度已显示") : t("刻度已隐藏"));
+        break;
+      }
       default:
         break;
     }

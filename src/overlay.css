@@ -183,6 +183,9 @@ button { cursor: pointer; }
 .mask-ruler-enabled.mask-selected-left .shade-ruler-left,
 .mask-ruler-enabled.mask-selected-right .shade-ruler-right,
 .mask-ruler-enabled.mask-ruler-temporary .shade-ruler { display: grid; }
+/* The F4 toggle pins both rulers regardless of the selection and of the
+   "show while selecting" setting, so it reads as a plain show / hide switch. */
+.mask-ruler-hold .shade-ruler { display: grid; }
 
 /* ---- Resize handle: only the selected mask shows one --------------------- */
 .shade-resize-handle {

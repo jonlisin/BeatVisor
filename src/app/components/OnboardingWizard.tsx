@@ -149,7 +149,7 @@ export function OnboardingWizard({
           <div className="flex flex-col gap-1.5">
             <h2 className="text-[16px] font-bold text-[color:var(--tx-hi)]">{t("快捷键与配置可自行设定")}</h2>
             <p className="text-[12px] leading-relaxed text-[color:var(--tx-2)]">
-              {t("默认 F3 显示 / 隐藏挡板，Esc 一键缩至最短宽度，Ctrl+N 新增预设；F12 显示悬浮条，仅在程序窗口处于前台时可用。")}
+              {t("默认 F3 显示 / 隐藏挡板，F4 显示 / 隐藏刻度，Esc 一键缩至最短宽度，Ctrl+N 新增预设；F12 显示悬浮条，游戏窗口位于前台时同样可用。")}
             </p>
             <ul className="flex flex-col gap-1 text-[12px] leading-snug text-[color:var(--tx-1)]">
               <li>{t("· 「快捷键」页可逐项修改，Esc 本身亦可绑定；录制中点击「取消」放弃")}</li>
