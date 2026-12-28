@@ -1,6 +1,6 @@
 [package]
 name = "beat-visor"
-version = "2.0.2"
+version = "2.1.0"
 description = "BeatVisor window shading utility"
 authors = ["jonlisin"]
 license = "MIT"
