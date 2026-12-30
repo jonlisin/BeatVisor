@@ -9,6 +9,7 @@ import { Switch } from "@/components/liquid-glass/controls/Switch";
 import { RangeSlider } from "@/components/liquid-glass/controls/RangeSlider";
 import { lazy, Suspense } from "react";
 import { CompatPanel } from "./components/CompatPanel";
+import { AutoBpmPanel } from "./components/AutoBpmPanel";
 import { OnboardingWizard } from "./components/OnboardingWizard";
 import { ShortcutRecorder } from "./components/ShortcutRecorder";
 import { checkForUpdates } from "./update-check";
@@ -41,6 +42,7 @@ const PresetDialog = lazy(() => import("./components/PresetDialog").then((m) => 
 const MAIN_TABS = [
   { value: "console", label: "控制台" },
   { value: "appearance", label: "挡板外观" },
+  { value: "auto", label: "BPM 自动" },
   { value: "shortcuts", label: "快捷键" },
   { value: "settings", label: "设置" },
   { value: "about", label: "关于" },
@@ -347,7 +349,10 @@ export function App() {
         className="self-start"
       />
 
-      <div className={b.activePage === "about" ? "workspace workspace-wide" : "workspace"}>
+      {/* The BPM page owns the full width: its capture region and the width curve
+          need the room, and the shade preview it would otherwise share is already
+          represented by the curve and the live readout. */}
+      <div className={b.activePage === "about" || b.activePage === "auto" ? "workspace workspace-wide" : "workspace"}>
         <section className="primary-column">
           {b.activePage === "console" && (
             <>
@@ -512,6 +517,10 @@ export function App() {
                 <PresetPanel b={b} onAdd={() => actions.openPresetEditor()} />
               )}
             </GlassCard>
+          )}
+
+          {b.activePage === "auto" && (
+            <AutoBpmPanel currentWidth={settings.width} onStatus={actions.setStatus} />
           )}
 
           {b.activePage === "shortcuts" && (

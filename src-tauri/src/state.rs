@@ -8,6 +8,8 @@ use std::sync::{
 use std::time::{Duration, Instant};
 use tauri_plugin_global_shortcut::Shortcut;
 
+use crate::bpm::AutoState;
+
 /// Set when this instance is launching from an explicit elevation relaunch.
 /// Suppresses the single-instance arbitration so the elevated instance can
 /// start even while the standard instance is still shutting down.
@@ -45,6 +47,9 @@ pub struct AppState {
     /// Signature of the preset list the tray submenu was last built from, so the
     /// menu is only rebuilt when the presets actually change.
     pub tray_presets: Mutex<String>,
+    /// BPM reader: config from disk, the current reading, and the width model
+    /// the manual adjustments train. Loaded once in `run`.
+    pub auto: Mutex<AutoState>,
 }
 
 #[derive(Clone, Copy)]
@@ -156,6 +161,7 @@ impl AppState {
             hook_hotkeys_enabled: AtomicBool::new(true),
             hook_last_fire: Mutex::new(Vec::new()),
             tray_presets: Mutex::new(String::new()),
+            auto: Mutex::new(AutoState::default()),
         }
     }
 }

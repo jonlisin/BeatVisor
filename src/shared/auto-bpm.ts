@@ -1,0 +1,101 @@
+// Types and limits shared by the BPM panel and the main window.
+//
+// These mirror `src-tauri/src/bpm/model.rs`: the same 60–220 tempo window and the
+// same 20–500 px width range the rest of the app already enforces.
+
+export const BPM_MIN = 60;
+export const BPM_MAX = 220;
+export const WIDTH_MIN = 20;
+export const WIDTH_MAX = 500;
+
+export type RegionProfile = {
+  id: string;
+  screenWidth: number;
+  screenHeight: number;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+};
+
+export type Anchor = { bpm: number; width: number };
+
+export type Sample = { bpm: number; width: number; at: number };
+
+export type AutoSnapshot = {
+  enabled: boolean;
+  region: RegionProfile | null;
+  screenWidth: number;
+  screenHeight: number;
+  bpm: number | null;
+  width: number | null;
+  lastText: string;
+  lastError: string | null;
+  /** 60–220, index 0 is BPM 60. */
+  lut: number[];
+  anchors: Anchor[];
+  samples: Sample[];
+  priorBpm: number;
+  priorWidth: number;
+  /** Fitted slope: negative means a faster song gets a narrower shade. */
+  exponent: number;
+  overriding: boolean;
+};
+
+export type PreviewResult = {
+  width: number;
+  height: number;
+  /** RGBA pixels, base64-encoded. */
+  image: string;
+  text: string;
+  bpm: number | null;
+  /** Width the model would apply for that tempo. */
+  shade: number | null;
+  error: string | null;
+};
+
+export type CursorAndScreen = {
+  x: number;
+  y: number;
+  screenLeft: number;
+  screenTop: number;
+  screenWidth: number;
+  screenHeight: number;
+};
+
+export type AutoReading = { bpm: number; width: number; text: string };
+
+/** Paint a base64 RGBA buffer into a canvas so the panel shows exactly what OCR sees. */
+export function paintPreview(canvas: HTMLCanvasElement, preview: PreviewResult): void {
+  const binary = atob(preview.image);
+  const pixels = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) {
+    pixels[index] = binary.charCodeAt(index);
+  }
+  const image = new ImageData(new Uint8ClampedArray(pixels.buffer), preview.width, preview.height);
+  canvas.width = preview.width;
+  canvas.height = preview.height;
+  canvas.getContext("2d")?.putImageData(image, 0, 0);
+}
+
+/** Polyline points for the learned curve, in a 0–100 × 0–100 box. */
+export function curvePoints(lut: number[]): string {
+  if (!lut.length) return "";
+  const span = WIDTH_MAX - WIDTH_MIN;
+  return lut
+    .map((width, index) => {
+      const x = (index / Math.max(lut.length - 1, 1)) * 100;
+      const y = 100 - ((Math.max(WIDTH_MIN, Math.min(WIDTH_MAX, width)) - WIDTH_MIN) / span) * 100;
+      return `${x.toFixed(2)},${y.toFixed(2)}`;
+    })
+    .join(" ");
+}
+
+/** Position of one sample inside the same 0–100 × 0–100 box. */
+export function samplePoint(sample: Sample): { x: number; y: number } {
+  const span = WIDTH_MAX - WIDTH_MIN;
+  return {
+    x: ((Math.max(BPM_MIN, Math.min(BPM_MAX, sample.bpm)) - BPM_MIN) / (BPM_MAX - BPM_MIN)) * 100,
+    y: 100 - ((Math.max(WIDTH_MIN, Math.min(WIDTH_MAX, sample.width)) - WIDTH_MIN) / span) * 100,
+  };
+}

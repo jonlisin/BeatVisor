@@ -11,6 +11,7 @@
 //   elevation  on-demand "run as administrator"
 //   instance   single-instance arbitration across integrity levels
 
+mod bpm;
 mod commands;
 mod compat;
 mod elevation;
@@ -110,6 +111,11 @@ pub fn run() {
         .setup(|app| {
             let selected = platform::default_target();
             let state = Arc::new(AppState::new(selected));
+            // The BPM reader keeps its own document next to settings.json: it is
+            // written by the backend alone, so it must not race the window's saves.
+            if let Ok(mut auto) = state.auto.lock() {
+                *auto = bpm::AutoState::load(app.handle());
+            }
             app.manage(state.clone());
 
             if let Some(overlay) = app.get_webview_window("overlay") {
@@ -118,7 +124,8 @@ pub fn run() {
                 overlay.set_focusable(false)?;
             }
 
-            platform::track_window(app.handle().clone(), state);
+            platform::track_window(app.handle().clone(), state.clone());
+            bpm::worker::spawn(app.handle().clone(), state.clone());
             instance::spawn_watchdog(app.handle().clone());
             commands::restore_shortcuts(app.handle());
 
@@ -232,7 +239,17 @@ pub fn run() {
             commands::run_compat_check,
             commands::export_settings,
             commands::import_settings,
-            commands::pick_settings_path
+            commands::pick_settings_path,
+            bpm::commands::auto_snapshot,
+            bpm::commands::auto_set_enabled,
+            bpm::commands::auto_set_region,
+            bpm::commands::auto_preview,
+            bpm::commands::auto_cursor_and_screen,
+            bpm::commands::auto_add_anchor,
+            bpm::commands::auto_remove_anchor,
+            bpm::commands::auto_note_manual,
+            bpm::commands::auto_delete_sample,
+            bpm::commands::auto_reset_learning
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -58,6 +58,16 @@ export const commands = {
   exportSettings: "export_settings",
   importSettings: "import_settings",
   pickSettingsPath: "pick_settings_path",
+  autoSnapshot: "auto_snapshot",
+  autoSetEnabled: "auto_set_enabled",
+  autoSetRegion: "auto_set_region",
+  autoPreview: "auto_preview",
+  autoCursorAndScreen: "auto_cursor_and_screen",
+  autoAddAnchor: "auto_add_anchor",
+  autoRemoveAnchor: "auto_remove_anchor",
+  autoNoteManual: "auto_note_manual",
+  autoDeleteSample: "auto_delete_sample",
+  autoResetLearning: "auto_reset_learning",
 } as const;
 
 // Event names shared across windows.
@@ -77,4 +87,10 @@ export const events = {
   windowPickerHighlight: "window-picker-highlight",
   trayAction: "tray-action",
   trayPreset: "tray-preset",
+  // BPM reader: one reading per tick, one width whenever the shade should move,
+  // one notice per failure streak and one ping when a manual width was learned.
+  autoBpm: "auto-bpm",
+  autoWidth: "auto-width",
+  autoBpmError: "auto-bpm-error",
+  autoLearned: "auto-learned",
 } as const;

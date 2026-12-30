@@ -34,7 +34,7 @@ import {
 } from "@/shared/tauri";
 import { getLocale, setLocale, t } from "../shared/i18n";
 
-type ActivePage = "console" | "appearance" | "shortcuts" | "settings" | "about";
+type ActivePage = "console" | "appearance" | "auto" | "shortcuts" | "settings" | "about";
 type ActiveSub = "size" | "style" | "presets";
 
 function describeError(error: unknown): string {
@@ -69,6 +69,11 @@ export function useBeatVisor() {
   // Whether the F4 shortcut is holding both rulers on screen. Runtime only: the
   // toggle is a view switch, so it is deliberately not written to the settings file.
   const rulerHoldRef = useRef(false);
+  // True while the animation below is writing the width: those writes come from
+  // the BPM reader, not from the player, so they must not become training data.
+  const autoApplying = useRef(false);
+  const autoAnimation = useRef<number | null>(null);
+  const manualNoteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const targetWindowsInitialized = useRef(false);
   const transientSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const interactionAdjustFrame = useRef<number | null>(null);
@@ -158,6 +163,17 @@ export function useBeatVisor() {
     if (next.language) setLocale(resolveLanguage(next.language));
     const merged: Settings = { ...settingsRef.current, ...next };
     syncSettingsState(merged);
+    // A width the player set themselves is the only thing the BPM model learns
+    // from. Debounced to the final value of a drag, and skipped while the reader
+    // is the one moving the shade.
+    if (next.width !== undefined && !autoApplying.current && isTauri) {
+      if (manualNoteTimer.current !== null) clearTimeout(manualNoteTimer.current);
+      manualNoteTimer.current = setTimeout(() => {
+        manualNoteTimer.current = null;
+        invokeTauri(commands.autoNoteManual, { width: settingsRef.current.width })
+          .catch((error: unknown) => console.error(t("记录手动宽度失败："), error));
+      }, 250);
+    }
     if (persist) {
       save(merged);
     } else {
@@ -183,6 +199,50 @@ export function useBeatVisor() {
       save(settingsRef.current);
     }, 180);
   }, [save]);
+
+  /**
+   * Move the shade to the width the BPM reader asked for.
+   *
+   * Stepped over ~200 ms instead of jumping: a tempo change arrives between songs,
+   * but a snap would still read as a glitch. The value is applied transiently —
+   * it is a runtime state, not something to persist over the player's own width.
+   */
+  const applyAutoWidth = useCallback((target: number) => {
+    const to = clampMaskWidth(target);
+    const from = settingsRef.current.width;
+    if (autoAnimation.current !== null) cancelAnimationFrame(autoAnimation.current);
+    if (to === from) {
+      autoApplying.current = false;
+      return;
+    }
+    autoApplying.current = true;
+    const started = performance.now();
+    const step = () => {
+      const progress = Math.min(1, (performance.now() - started) / 200);
+      const eased = 1 - (1 - progress) ** 3;
+      update({ width: Math.round(from + (to - from) * eased) }, false);
+      if (progress < 1) {
+        autoAnimation.current = requestAnimationFrame(step);
+      } else {
+        autoAnimation.current = null;
+        autoApplying.current = false;
+      }
+    };
+    autoAnimation.current = requestAnimationFrame(step);
+  }, [update]);
+
+  // The reader owns the width only while it is on and the player has not just
+  // taken over by hand (the backend stops publishing during that window).
+  useEffect(() => {
+    if (!isTauri) return undefined;
+    let stop: (() => void) | undefined;
+    void listenTauri<{ width: number }>(events.autoWidth, (payload) => {
+      if (Number.isFinite(payload?.width)) applyAutoWidth(payload.width);
+    }).then((unlisten) => {
+      stop = unlisten;
+    });
+    return () => stop?.();
+  }, [applyAutoWidth]);
 
   const showRulerTemporarily = useCallback(() => {
     if (!isTauri) return;

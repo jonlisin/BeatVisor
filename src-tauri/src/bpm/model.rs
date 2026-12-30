@@ -1,0 +1,322 @@
+// The width model: a handful of anchors plus a learned curve, sampled into a
+// 161-entry lookup table.
+//
+// Curve: W(B) = exp(a + b·ln B). Two anchors already pin it; the fit below adds
+// a ridge term towards the shipped prior, so a machine that has been used twice
+// still behaves predictably and one that has been used for months follows the
+// player almost exactly.
+
+use serde::{Deserialize, Serialize};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const BPM_MIN: u32 = 60;
+pub const BPM_MAX: u32 = 220;
+pub const LUT_LEN: usize = (BPM_MAX - BPM_MIN + 1) as usize;
+pub const WIDTH_MIN: u32 = 20;
+pub const WIDTH_MAX: u32 = 500;
+
+/// How much one explicit anchor outweighs a learned sample.
+const ANCHOR_WEIGHT: f64 = 12.0;
+/// Strength of the pull back to the prior curve; divided by the total weight.
+const PRIOR_STRENGTH: f64 = 3.0;
+/// Sample weight halves after this many days, so taste may drift.
+const HALF_LIFE_DAYS: f64 = 30.0;
+/// Upper bound on stored samples; the oldest are dropped first.
+const MAX_SAMPLES: usize = 400;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Anchor {
+    pub bpm: u32,
+    pub width: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Sample {
+    pub bpm: u32,
+    pub width: u32,
+    /// Unix milliseconds; drives the decay.
+    pub at: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Engine {
+    pub anchors: Vec<Anchor>,
+    pub samples: Vec<Sample>,
+    pub prior_bpm: u32,
+    pub prior_width: u32,
+    /// Slope of the prior curve. The product decision is "faster song, narrower
+    /// shade", i.e. −1.
+    pub prior_exponent: f64,
+    #[serde(skip)]
+    pub lut: Option<Vec<u32>>,
+}
+
+impl Default for Engine {
+    fn default() -> Self {
+        Self {
+            anchors: Vec::new(),
+            samples: Vec::new(),
+            prior_bpm: 120,
+            prior_width: 200,
+            prior_exponent: -1.0,
+            lut: None,
+        }
+    }
+}
+
+/// Clamp to the range the rest of the app already uses for the shade width.
+pub fn clamp_width(width: f64) -> u32 {
+    width.round().clamp(WIDTH_MIN as f64, WIDTH_MAX as f64) as u32
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+impl Engine {
+    /// Drop the cached curve after any change to the data behind it.
+    pub fn invalidate(&mut self) {
+        self.lut = None;
+    }
+
+    /// `(a, b)` of W = exp(a + b·ln B): weighted least squares in log space with
+    /// a ridge term towards the prior.
+    pub fn fit(&self) -> (f64, f64) {
+        let prior_bpm = f64::from(self.prior_bpm.max(1));
+        let prior_width = f64::from(self.prior_width.max(WIDTH_MIN));
+        let b0 = self.prior_exponent;
+        let a0 = prior_width.ln() - b0 * prior_bpm.ln();
+
+        let mut s = 0.0;
+        let mut sx = 0.0;
+        let mut sy = 0.0;
+        let mut sxx = 0.0;
+        let mut sxy = 0.0;
+
+        let mut accumulate = |bpm: f64, width: f64, weight: f64| {
+            if bpm <= 0.0 || width <= 0.0 || weight <= 0.0 {
+                return;
+            }
+            let x = bpm.ln();
+            let y = width.ln();
+            s += weight;
+            sx += weight * x;
+            sy += weight * y;
+            sxx += weight * x * x;
+            sxy += weight * x * y;
+        };
+
+        for anchor in &self.anchors {
+            accumulate(f64::from(anchor.bpm), f64::from(anchor.width), ANCHOR_WEIGHT);
+        }
+        let now = now_ms();
+        for sample in &self.samples {
+            let age_days = now.saturating_sub(sample.at) as f64 / 86_400_000.0;
+            let weight = 0.5f64.powf(age_days / HALF_LIFE_DAYS);
+            accumulate(f64::from(sample.bpm), f64::from(sample.width), weight);
+        }
+
+        let lambda = PRIOR_STRENGTH / (s + 1.0);
+        let m00 = s + lambda;
+        let m11 = sxx + lambda;
+        let r0 = sy + lambda * a0;
+        let r1 = sxy + lambda * b0;
+        let determinant = m00 * m11 - sx * sx;
+        if determinant.abs() < 1e-9 {
+            return (a0, b0);
+        }
+        let a = (r0 * m11 - sx * r1) / determinant;
+        let b = (m00 * r1 - sx * r0) / determinant;
+        if !a.is_finite() || !b.is_finite() {
+            return (a0, b0);
+        }
+        (a, b)
+    }
+
+    /// Width for one tempo. An explicit anchor at that exact BPM always wins.
+    pub fn width_for(&self, bpm: u32) -> u32 {
+        if let Some(anchor) = self.anchors.iter().find(|anchor| anchor.bpm == bpm) {
+            return clamp_width(f64::from(anchor.width));
+        }
+        let (a, b) = self.fit();
+        clamp_width((a + b * f64::from(bpm.max(1)).ln()).exp())
+    }
+
+    /// Width for the whole playable range, built once per change.
+    pub fn lut(&mut self) -> Vec<u32> {
+        if let Some(cached) = &self.lut {
+            return cached.clone();
+        }
+        let (a, b) = self.fit();
+        let mut table = Vec::with_capacity(LUT_LEN);
+        for bpm in BPM_MIN..=BPM_MAX {
+            let anchor = self.anchors.iter().find(|anchor| anchor.bpm == bpm);
+            let width = match anchor {
+                Some(anchor) => clamp_width(f64::from(anchor.width)),
+                None => clamp_width((a + b * f64::from(bpm).ln()).exp()),
+            };
+            table.push(width);
+        }
+        self.lut = Some(table.clone());
+        table
+    }
+
+    pub fn add_anchor(&mut self, bpm: u32, width: u32) {
+        let bpm = bpm.clamp(BPM_MIN, BPM_MAX);
+        let width = clamp_width(f64::from(width));
+        match self.anchors.iter_mut().find(|anchor| anchor.bpm == bpm) {
+            Some(anchor) => anchor.width = width,
+            None => self.anchors.push(Anchor { bpm, width }),
+        }
+        self.anchors.sort_by_key(|anchor| anchor.bpm);
+        self.invalidate();
+    }
+
+    pub fn remove_anchor(&mut self, bpm: u32) {
+        self.anchors.retain(|anchor| anchor.bpm != bpm);
+        self.invalidate();
+    }
+
+    /// Record one manual width choice. Returns false for values the model cannot
+    /// use (no BPM yet, or an out-of-range width).
+    pub fn add_sample(&mut self, bpm: u32, width: u32) -> bool {
+        if !(BPM_MIN..=BPM_MAX).contains(&bpm) {
+            return false;
+        }
+        let width = clamp_width(f64::from(width));
+        self.samples.push(Sample {
+            bpm,
+            width,
+            at: now_ms(),
+        });
+        if self.samples.len() > MAX_SAMPLES {
+            let overflow = self.samples.len() - MAX_SAMPLES;
+            self.samples.drain(0..overflow);
+        }
+        self.invalidate();
+        true
+    }
+
+    pub fn remove_sample(&mut self, index: usize) {
+        if index < self.samples.len() {
+            self.samples.remove(index);
+            self.invalidate();
+        }
+    }
+
+    pub fn clear_samples(&mut self) {
+        self.samples.clear();
+        self.invalidate();
+    }
+}
+
+/// Where the BPM strip sits, keyed by the size of the virtual desktop so a
+/// resolution change does not silently OCR the wrong patch of screen.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegionProfile {
+    pub id: String,
+    pub screen_width: u32,
+    pub screen_height: u32,
+    pub left: i32,
+    pub top: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl RegionProfile {
+    pub fn new(screen_width: u32, screen_height: u32) -> Self {
+        Self {
+            id: format!("{screen_width}x{screen_height}"),
+            screen_width,
+            screen_height,
+            left: 0,
+            top: 0,
+            width: 240,
+            height: 48,
+        }
+    }
+}
+
+/// One successful read, handed to the window so it can show what the engine saw.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reading {
+    pub bpm: u32,
+    pub width: u32,
+    pub text: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn faster_songs_get_a_narrower_shade() {
+        let engine = Engine::default();
+        assert!(engine.width_for(140) < engine.width_for(100));
+        assert!(engine.width_for(200) < engine.width_for(140));
+        // The shipped prior is the familiar 200px at 120 BPM.
+        assert_eq!(engine.width_for(120), 200);
+    }
+
+    #[test]
+    fn an_anchor_is_used_verbatim() {
+        let mut engine = Engine::default();
+        engine.add_anchor(90, 321);
+        assert_eq!(engine.width_for(90), 321);
+        engine.add_anchor(90, 260);
+        assert_eq!(engine.width_for(90), 260);
+    }
+
+    #[test]
+    fn anchors_steer_their_neighbourhood() {
+        let mut engine = Engine::default();
+        let before = engine.width_for(180);
+        engine.add_anchor(180, before + 80);
+        assert!(engine.width_for(190) > before);
+        assert!(engine.width_for(190) < engine.width_for(180));
+    }
+
+    #[test]
+    fn samples_pull_the_curve_towards_the_player() {
+        let mut engine = Engine::default();
+        let before = engine.width_for(150);
+        for _ in 0..30 {
+            assert!(engine.add_sample(150, before + 100));
+        }
+        assert!(engine.width_for(150) > before + 40);
+        // Neighbours move with it, and the curve stays monotone.
+        assert!(engine.width_for(160) < engine.width_for(150));
+    }
+
+    #[test]
+    fn out_of_range_input_is_ignored_or_clamped() {
+        let mut engine = Engine::default();
+        // Tempo outside the game's range cannot come from the game, so it is refused.
+        assert!(!engine.add_sample(30, 200));
+        assert!(!engine.add_sample(240, 200));
+        // Widths are clamped rather than dropped.
+        assert!(engine.add_sample(150, 9000));
+        assert!(engine.width_for(150) <= WIDTH_MAX);
+        engine.add_anchor(120, 9000);
+        assert_eq!(engine.width_for(120), WIDTH_MAX);
+    }
+
+    #[test]
+    fn the_table_covers_the_whole_range() {
+        let mut engine = Engine::default();
+        let table = engine.lut();
+        assert_eq!(table.len(), LUT_LEN);
+        assert!(table.iter().all(|w| (WIDTH_MIN..=WIDTH_MAX).contains(w)));
+        for pair in table.windows(2) {
+            assert!(pair[1] <= pair[0], "the curve must never widen with tempo");
+        }
+    }
+}
