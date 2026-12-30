@@ -27,8 +27,9 @@ use model::{Engine, Reading, RegionProfile};
 pub const OVERRIDE_WINDOW: Duration = Duration::from_secs(8);
 /// A manual width has to stand this long before it counts as a preference.
 pub const SAMPLE_DWELL: Duration = Duration::from_secs(10);
-/// Ticks without a reading, once a tempo has been seen, before the reader accepts
-/// that the song list has given way to the match itself.
+/// Ticks without a reading, once a tempo has been seen, before the playfield is
+/// worth a look. It is a delay, not a verdict: a blank song list means either a
+/// match starting or a room left.
 pub const MATCH_START_MISSES: u32 = 3;
 /// Bumped when the meaning or the shape of a stored region changes. Version 2 stores
 /// the strip relative to the game's client area instead of the desktop; version 3
@@ -309,24 +310,30 @@ impl AutoState {
         Action::Apply(width)
     }
 
-    /// Account for a tick that produced no tempo, and return the width that is due
-    /// once the match starts.
+    /// Account for a tick that produced no tempo.
     ///
-    /// The song list row leaves the screen when the beat begins, so a run of missed
-    /// reads right after a reading is the cue that the held width is finally wanted.
-    /// One missed tick is only a blink and must move nothing.
-    pub fn note_miss(&mut self) -> Option<u32> {
+    /// A blank song list is *not* evidence that the match has begun: leaving the
+    /// room blanks it just the same. The count only decides when the playfield is
+    /// worth a look — see [`AutoState::confirm_start`].
+    pub fn note_miss(&mut self) {
         self.runtime.misses = self.runtime.misses.saturating_add(1);
-        if self.runtime.misses < MATCH_START_MISSES || self.overriding() {
-            return None;
-        }
-        if self.runtime.scene != Scene::Select {
+    }
+
+    /// Release a held width once the playfield itself has printed a tempo.
+    ///
+    /// The game shows the full song information along the bottom of the picture for
+    /// the first seconds of a song, and the corner line keeps carrying it after that,
+    /// so a tempo found there is proof the match has begun rather than that the
+    /// player walked out of the room.
+    pub fn confirm_start(&mut self) -> Option<u32> {
+        if self.runtime.scene != Scene::Select || self.overriding() {
             return None;
         }
         let width = self.runtime.armed.take()?;
         self.runtime.scene = Scene::Play;
         self.runtime.applied_width = Some(width);
         self.runtime.shade_width = Some(width);
+        self.runtime.misses = 0;
         Some(width)
     }
 
@@ -662,29 +669,43 @@ mod tests {
     }
 
     #[test]
-    fn the_armed_width_waits_for_a_run_of_misses() {
+    fn a_run_of_misses_releases_nothing_on_its_own() {
         let mut state = AutoState::default();
         state.note_shade(model::WIDTH_MIN);
         let _ = state.decide(210);
-        assert_eq!(state.note_miss(), None);
-        assert_eq!(state.note_miss(), None);
-        // The song list row has left the screen: the match has begun.
-        assert_eq!(state.note_miss(), Some(210));
-        assert_eq!(state.runtime.armed, None);
-        assert_eq!(state.runtime.applied_width, Some(210));
-        assert_eq!(state.note_miss(), None, "already released");
+        // Leaving the room blanks the song list exactly like starting a song does,
+        // so a run of missed reads is only a reason to look at the playfield, never
+        // a verdict of its own.
+        for _ in 0..10 {
+            state.note_miss();
+        }
+        assert_eq!(state.runtime.armed, Some(210));
+        assert_eq!(state.runtime.scene, Scene::Select);
+        assert_eq!(state.runtime.applied_width, None);
     }
 
     #[test]
-    fn a_single_missed_tick_releases_nothing() {
+    fn a_tempo_on_the_playfield_releases_the_held_width() {
         let mut state = AutoState::default();
         state.note_shade(model::WIDTH_MIN);
         let _ = state.decide(210);
-        let _ = state.note_miss();
-        let _ = state.note_miss();
-        // A fresh reading clears the run, so a blink never counts as a start.
-        state.runtime.misses = 0;
-        assert_eq!(state.note_miss(), None);
-        assert_eq!(state.runtime.armed, Some(210));
+        state.note_miss();
+        state.note_miss();
+        // The playfield printed a tempo: the match has begun.
+        assert_eq!(state.confirm_start(), Some(210));
+        assert_eq!(state.runtime.armed, None);
+        assert_eq!(state.runtime.scene, Scene::Play);
+        assert_eq!(state.runtime.applied_width, Some(210));
+        assert_eq!(state.runtime.shade_width, Some(210));
+        assert_eq!(state.confirm_start(), None, "there is nothing left to release");
+    }
+
+    #[test]
+    fn the_playfield_is_ignored_when_nothing_is_held() {
+        let mut state = AutoState::default();
+        state.note_shade(200);
+        let _ = state.decide(210);
+        assert_eq!(state.runtime.scene, Scene::Play);
+        assert_eq!(state.confirm_start(), None);
     }
 }

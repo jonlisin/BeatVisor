@@ -35,6 +35,61 @@ pub struct Found {
     pub bpm: Option<u32>,
 }
 
+/// The band of the picture that carries a tempo once the match is on: the game
+/// prints the full song information along the bottom for the first seconds of a
+/// song, and keeps the corner line there afterwards. Expressed as the fraction of
+/// the client height where the band starts.
+const PROBE_TOP: f32 = 0.56;
+
+/// Look for a tempo anywhere in that band, once, without touching the stored boxes.
+///
+/// Used while a width is held back in the song list: leaving the room blanks the
+/// list exactly like starting a song does, so a run of missed reads proves nothing.
+/// A tempo printed on the playfield itself is the one piece of evidence that the
+/// match has begun.
+pub fn probe(target: isize, deadline: Duration) -> Result<Option<u32>, String> {
+    let origin = platform::client_origin(target)
+        .ok_or_else(|| "游戏窗口已最小化或不可见".to_string())?;
+    let (client_width, client_height) = platform::client_size(target)
+        .ok_or_else(|| "读不到游戏窗口尺寸".to_string())?;
+    if client_width < 200 || client_height < 120 {
+        return Err("游戏窗口太小".to_string());
+    }
+
+    let top = (client_height as f32 * PROBE_TOP) as i32;
+    let band_height = (client_height - top).max(48) as u32;
+    let picture =
+        capture::capture(origin.0, origin.1 + top, client_width as u32, band_height)?;
+    if picture.mean_luma() < 4.0 {
+        return Err("截图全黑：游戏可能处于独占全屏".to_string());
+    }
+
+    let started = Instant::now();
+    let half = client_width as u32 / 2;
+    // The banner is wide and the corner line is small, so the band is read whole
+    // first and then in two halves at a bigger upscale.
+    let crops = [
+        (0u32, 0u32, client_width as u32, band_height, 2u32),
+        (0, 0, half, band_height, 3),
+        (half, 0, client_width as u32 - half, band_height, 3),
+    ];
+    for (x, y, width, height, scale) in crops {
+        if started.elapsed() > deadline {
+            break;
+        }
+        let Some(region) = picture.crop(x, y, width, height) else {
+            continue;
+        };
+        let Ok(found) = ocr::tempo_boxes(&region, scale, true) else {
+            continue;
+        };
+        if let Some(bpm) = found.into_iter().find_map(|entry| entry.bpm) {
+            return Ok(Some(bpm));
+        }
+    }
+    Ok(None)
+}
+
 /// Scan the target window's client area and return up to `REGION_SLOTS` boxes.
 pub fn locate(target: isize, deadline: Duration) -> Result<Vec<Found>, String> {
     let origin = platform::client_origin(target)

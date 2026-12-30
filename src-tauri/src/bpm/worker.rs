@@ -18,13 +18,25 @@ use tauri::{AppHandle, Emitter};
 use crate::state::AppState;
 use crate::store;
 
-use super::{calibrate_once, capture, ocr, parse, preset_width, Action, AutoState, Reading};
+use super::{
+    calibrate_once, capture, ocr, parse, preset_width, scan, Action, AutoState, Reading, Scene,
+    MATCH_START_MISSES,
+};
 
 const TICK: Duration = Duration::from_millis(400);
 /// Differences below this are noise and must not move the shade.
 const MIN_DELTA_PX: u32 = 2;
 /// Background locate attempts before the panel's own button takes over.
 const MAX_ATTEMPTS: u32 = 4;
+/// How many blank ticks a held width keeps asking the playfield for a tempo before
+/// it stops. Past this the player has probably left the room; the width simply
+/// stays put and the next song list reading starts the whole thing again.
+const PROBE_GIVE_UP: u32 = 20;
+/// Every third blank tick is enough to catch a banner that stays up for seconds,
+/// and leaves the ordinary 0.4 s rhythm mostly intact.
+const PROBE_EVERY: u32 = 3;
+/// Budget for one look at the playfield: the banner is large, the corner line small.
+const PROBE_DEADLINE: Duration = Duration::from_millis(900);
 
 pub fn spawn(app: AppHandle, state: Arc<AppState>) {
     spawn_calibrator(app.clone(), state.clone());
@@ -111,6 +123,33 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
             // preset list authoritative even after an import or a hand edit.
             let presets = store::preset_summary(&app);
 
+            // A width held back in the song list waits for positive evidence. The
+            // strips going blank is not evidence: leaving the room blanks them too.
+            // So once the strips have been blank for a moment, the playfield itself
+            // gets one look per tick — the game prints the full song information
+            // along its bottom for the first seconds of a song, and the corner line
+            // keeps carrying the tempo after that.
+            let mut started = false;
+            if read.is_err() {
+                let probe_now = state
+                    .auto
+                    .lock()
+                    .map(|guard| {
+                        guard.runtime.scene == Scene::Select
+                            && guard.runtime.armed.is_some()
+                            && !guard.overriding()
+                            && guard.runtime.misses.saturating_add(1) >= MATCH_START_MISSES
+                            && guard.runtime.misses.saturating_add(1) % PROBE_EVERY == 0
+                            && guard.runtime.misses < PROBE_GIVE_UP
+                    })
+                    .unwrap_or(false);
+                if probe_now {
+                    if let Some(handle) = target {
+                        started = matches!(scan::probe(handle, PROBE_DEADLINE), Ok(Some(_)));
+                    }
+                }
+            }
+
             let mut guard = match state.auto.lock() {
                 Ok(guard) => guard,
                 Err(_) => continue,
@@ -191,10 +230,10 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
                 }
                 Err(message) => {
                     guard.runtime.failures = guard.runtime.failures.saturating_add(1);
-                    // The song list has left the screen. If a width was held back
-                    // while the player was browsing songs, the match has started and
-                    // that width is finally due.
-                    if let Some(width) = guard.note_miss() {
+                    guard.note_miss();
+                    // Only the playfield printing a tempo releases the held width.
+                    let released = if started { guard.confirm_start() } else { None };
+                    if let Some(width) = released {
                         let bpm = guard.runtime.bpm.unwrap_or(0);
                         let source = guard.runtime.source.unwrap_or("curve");
                         if let Err(error) = app.emit(
