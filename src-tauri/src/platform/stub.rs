@@ -26,3 +26,13 @@ pub fn client_origin(_handle: isize) -> Option<(i32, i32)> {
 pub fn client_size(_handle: isize) -> Option<(i32, i32)> {
     None
 }
+
+pub fn point_window(_x: i32, _y: i32) -> Option<isize> {
+    None
+}
+
+pub fn set_window_visible(_handle: isize, _visible: bool) {}
+
+pub fn own_windows() -> Vec<isize> {
+    Vec::new()
+}

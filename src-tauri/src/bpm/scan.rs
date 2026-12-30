@@ -20,12 +20,13 @@ use crate::platform;
 
 /// A little slack around the recognized line, so a moving highlight stays inside.
 const PAD: u32 = 6;
-/// An accepted box must still be a sane strip: the corner line is about 11 px tall.
-const MIN_BOX: (u32, u32) = (40, 8);
+/// A tempo readout is stored as a tight box around the digits and the unit, so it
+/// is only a few characters wide; anything smaller than this is a fragment.
+const MIN_BOX: (u32, u32) = (20, 8);
 /// The corner line of the in-game HUD is about 11 px tall, which a whole-frame pass
-/// cannot read: the picture has to be cut into quarters and enlarged for the engine
-/// to resolve glyphs that small. The whole frame is read first (the song-select
-/// title and the countdown banner are big there), then each quarter.
+/// cannot read: the picture has to be cut into smaller bands and enlarged for the
+/// engine to resolve glyphs that small. The whole frame is read first (the
+/// song-select title and the countdown banner are big there), then each band.
 const WHOLE_SCALE: u32 = 2;
 const QUARTER_SCALE: u32 = 3;
 
@@ -52,22 +53,33 @@ pub fn locate(target: isize, deadline: Duration) -> Result<Vec<Found>, String> {
     let started = Instant::now();
     let mut boxes: Vec<(i32, i32, u32, u32, Option<u32>)> = Vec::new();
     let mut last_error: Option<String> = None;
-    for (x, y, width, height, scale) in passes(client_width as u32, client_height as u32) {
-        if started.elapsed() > deadline || boxes.len() >= REGION_SLOTS as usize {
-            break;
+    // A single sweep of the engine misses a small line every so often, and the
+    // whole point of this pass is to be trusted with the game's real layout, so
+    // an empty sweep is retried on the same picture before reporting a failure.
+    for attempt in 0..2 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(120));
         }
-        let Some(region) = whole.crop(x, y, width, height) else {
-            continue;
-        };
-        match ocr::tempo_boxes(&region, scale) {
-            Ok(found) => {
-                for mut entry in found {
-                    entry.left += x as i32;
-                    entry.top += y as i32;
-                    collect(&mut boxes, entry, client_width as u32, client_height as u32);
-                }
+        for (x, y, width, height, scale) in passes(client_width as u32, client_height as u32) {
+            if started.elapsed() > deadline || boxes.len() >= REGION_SLOTS as usize {
+                break;
             }
-            Err(error) => last_error = Some(error),
+            let Some(region) = whole.crop(x, y, width, height) else {
+                continue;
+            };
+            match ocr::tempo_boxes(&region, scale, attempt > 0) {
+                Ok(found) => {
+                    for mut entry in found {
+                        entry.left += x as i32;
+                        entry.top += y as i32;
+                        collect(&mut boxes, entry, client_width as u32, client_height as u32);
+                    }
+                }
+                Err(error) => last_error = Some(error),
+            }
+        }
+        if !boxes.is_empty() {
+            break;
         }
     }
 
@@ -99,32 +111,28 @@ pub fn locate(target: isize, deadline: Duration) -> Result<Vec<Found>, String> {
     Ok(found)
 }
 
-/// The crops to read, in order: the whole picture once, then its four quarters
+/// The crops to read, in order: the whole picture once, then a 2 × 3 band grid
 /// enlarged enough to resolve an 11 px line.
 fn passes(client_width: u32, client_height: u32) -> Vec<(u32, u32, u32, u32, u32)> {
     let mut list = vec![(0, 0, client_width, client_height, WHOLE_SCALE)];
-    let half_width = client_width / 2;
-    let half_height = client_height / 2;
-    // Small overlaps keep a line that straddles a cut intact in one quarter.
+    let third_width = client_width / 2;
+    let third_height = client_height / 3;
+    // Small overlaps keep a line that straddles a cut intact in one band.
     let overlap = 24;
-    for (index, (x, y)) in [
-        (0, 0),
-        (half_width, 0),
-        (0, half_height),
-        (half_width, half_height),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let left = x.saturating_sub(overlap);
-        let top = y.saturating_sub(overlap);
-        let width = (client_width - left).min(half_width + overlap * 2);
-        let height = (client_height - top).min(half_height + overlap * 2);
-        if index == 0 && width >= client_width && height >= client_height {
-            // A tiny window would make the "quarter" the whole picture.
-            continue;
+    for row in 0..3 {
+        for column in 0..2 {
+            let x = third_width * column;
+            let y = third_height * row;
+            let left = x.saturating_sub(overlap);
+            let top = y.saturating_sub(overlap);
+            let width = (client_width - left).min(third_width + overlap * 2);
+            let height = (client_height - top).min(third_height + overlap * 2);
+            if width >= client_width && height >= client_height {
+                // A tiny window would make the "band" the whole picture.
+                continue;
+            }
+            list.push((left, top, width, height, QUARTER_SCALE));
         }
-        list.push((left, top, width, height, QUARTER_SCALE));
     }
     list
 }

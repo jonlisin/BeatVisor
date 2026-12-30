@@ -56,6 +56,7 @@ unsafe extern "system" {
     fn GetWindowTextW(window: Hwnd, text: *mut u16, max_count: i32) -> i32;
     fn GetWindowThreadProcessId(window: Hwnd, process_id: *mut Dword) -> Dword;
     fn GetForegroundWindow() -> Hwnd;
+    fn ShowWindow(window: Hwnd, command: i32) -> Bool;
     fn GetWindowRect(window: Hwnd, rect: *mut Rect) -> Bool;
     fn GetClientRect(window: Hwnd, rect: *mut Rect) -> Bool;
     fn IsWindowVisible(window: Hwnd) -> Bool;
@@ -854,4 +855,54 @@ pub fn client_size(handle: isize) -> Option<(i32, i32)> {
     };
     let ok = unsafe { GetClientRect(window, &mut bounds) };
     (ok != 0).then_some((bounds.right - bounds.left, bounds.bottom - bounds.top))
+}
+
+/// Which window the screen actually shows at this physical point, resolved to
+/// its top-level window. Used to refuse a screenshot that would read another
+/// application's pixels.
+pub fn point_window(x: i32, y: i32) -> Option<isize> {
+    let window = unsafe { WindowFromPoint(Point { x, y }) };
+    if window.is_null() {
+        return None;
+    }
+    let root = unsafe { GetAncestor(window, 2) };
+    (!root.is_null()).then_some(root as isize)
+}
+
+/// Hide or show one of our own windows, so the panels we render never land in
+/// the screenshot the tempo locator reads.
+pub fn set_window_visible(handle: isize, visible: bool) {
+    if handle == 0 {
+        return;
+    }
+    let command = if visible { 5 } else { 0 };
+    unsafe { ShowWindow(handle as Hwnd, command) };
+}
+
+unsafe extern "system" fn collect_own(window: Hwnd, data: Lparam) -> Bool {
+    if unsafe { IsWindowVisible(window) } == 0 {
+        return 1;
+    }
+    let mut process_id = 0;
+    unsafe {
+        GetWindowThreadProcessId(window, &mut process_id);
+    }
+    if process_id != unsafe { GetCurrentProcessId() } {
+        return 1;
+    }
+    let mut title = vec![0u16; 256];
+    let length = unsafe { GetWindowTextW(window, title.as_mut_ptr(), title.len() as i32) };
+    if length > 0 {
+        let handles = unsafe { &mut *(data as *mut Vec<isize>) };
+        handles.push(window as isize);
+    }
+    1
+}
+
+/// Handles of this application's own visible top-level windows: the console, the
+/// toolbars, the shade itself and any open editor.
+pub fn own_windows() -> Vec<isize> {
+    let mut handles: Vec<isize> = Vec::new();
+    unsafe { EnumWindows(Some(collect_own), &mut handles as *mut _ as Lparam) };
+    handles
 }

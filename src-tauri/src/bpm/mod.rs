@@ -409,7 +409,28 @@ pub fn calibrate_once(
         guard.runtime.calibrating = true;
     }
     ocr::ensure_com();
-    let result = scan::locate(target, Duration::from_secs(10));
+
+    // Our panels are screen-space windows drawn on top of the game: the toolbar
+    // alone shows "128 BPM" badges. Hide them for the length of the scan so the
+    // screenshot only ever contains the game, then put them back.
+    let own = own_windows();
+    for handle in &own {
+        platform::set_window_visible(*handle, false);
+    }
+    if !own.is_empty() {
+        std::thread::sleep(Duration::from_millis(180));
+    }
+
+    let visible = game_is_front(target);
+    let result = if visible {
+        scan::locate(target, Duration::from_secs(10))
+    } else {
+        Err("游戏窗口被别的窗口挡住了：请切回游戏再点「自动定位」。".to_string())
+    };
+
+    for handle in &own {
+        platform::set_window_visible(*handle, true);
+    }
 
     let mut guard = state.auto.lock().map_err(|error| error.to_string())?;
     guard.runtime.calibrating = false;
@@ -446,6 +467,34 @@ pub fn calibrate_once(
             Err(error)
         }
     }
+}
+
+/// Every top-level window this application owns, which the locator has to hide
+/// before it screenshots the game.
+fn own_windows() -> Vec<isize> {
+    platform::own_windows()
+}
+
+/// Whether the screen really shows the game at the points we are about to
+/// screenshot. A covered window would hand us another application's pixels, and
+/// every number read from those is garbage.
+fn game_is_front(target: isize) -> bool {
+    let Some((left, top)) = platform::client_origin(target) else {
+        return false;
+    };
+    let Some((width, height)) = platform::client_size(target) else {
+        return false;
+    };
+    let probes = [
+        (left + width / 2, top + height / 2),
+        (left + width / 2, top + height * 3 / 4),
+        (left + width / 4, top + height / 4),
+    ];
+    let hits = probes
+        .into_iter()
+        .filter(|(x, y)| platform::point_window(*x, *y) == Some(target))
+        .count();
+    hits >= 2
 }
 
 #[cfg(test)]

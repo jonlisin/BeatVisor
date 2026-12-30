@@ -15,6 +15,9 @@ use super::capture::Frame;
 
 thread_local! {
     static ENGINE: RefCell<Option<OcrEngine>> = const { RefCell::new(None) };
+    /// A Latin-trained recogniser, looked up once per thread; `None` when the
+    /// system has no English OCR pack installed.
+    static LATIN: RefCell<Option<Option<OcrEngine>>> = const { RefCell::new(None) };
 }
 
 /// Mark the calling thread as a WinRT apartment. Every thread that touches the
@@ -26,6 +29,39 @@ pub fn ensure_com() {
             windows::Win32::System::Com::COINIT_MULTITHREADED,
         );
     }
+}
+
+/// A recogniser trained on Latin script, when the system has one.
+///
+/// The game prints its tempo as "126 bpm"; the Chinese model turns those digits
+/// into letters ("12E"), while an English model keeps them. The pack is optional:
+/// without it the Chinese recogniser still works, just less reliably.
+fn latin_engine() -> Option<OcrEngine> {
+    LATIN.with(|slot| {
+        if let Some(known) = slot.borrow().as_ref() {
+            return known.clone();
+        }
+        let mut found: Option<OcrEngine> = None;
+        if let Ok(languages) = OcrEngine::AvailableRecognizerLanguages() {
+            for index in 0..languages.Size().unwrap_or(0) {
+                let Ok(language) = languages.GetAt(index) else {
+                    continue;
+                };
+                let Ok(tag) = language.LanguageTag() else {
+                    continue;
+                };
+                if !tag.to_string().to_lowercase().starts_with("en") {
+                    continue;
+                }
+                if let Ok(engine) = OcrEngine::TryCreateFromLanguage(&language) {
+                    found = Some(engine);
+                    break;
+                }
+            }
+        }
+        *slot.borrow_mut() = Some(found.clone());
+        found
+    })
 }
 
 fn engine() -> Result<OcrEngine, String> {
@@ -104,7 +140,16 @@ pub fn recognize(frame: &Frame, scale: u32) -> Result<String, String> {
     let Some((luma, width, height)) = luma_of(frame) else {
         return Err("截图内容为空".to_string());
     };
-    let canvases = render(&luma, width, height, scale);
+    // Where an English model exists, ask it first: it reads the digits the game
+    // prints far more faithfully than the Chinese one.
+    if let Some(engine) = latin_engine() {
+        if let Ok(text) = read_with(&engine, frame, scale) {
+            if super::parse::parse_bpm(&text).is_some() {
+                return Ok(text);
+            }
+        }
+    }
+    let canvases = render(frame, &luma, width, height, scale);
     let mut best = String::new();
     let mut last_error: Option<String> = None;
     for (canvas, canvas_width, canvas_height) in canvases {
@@ -133,6 +178,39 @@ pub fn recognize(frame: &Frame, scale: u32) -> Result<String, String> {
 
 type Canvas = (Vec<u8>, usize, usize);
 
+/// Border the engine needs around the glyphs. Windows OCR silently returns no
+/// text at all when the characters touch the edge of the bitmap, which is exactly
+/// what a strip cropped around a tempo line looks like.
+const MARGIN: usize = 16;
+
+/// Border the grey frame with the colour it already has along its edge, so a
+/// tight crop still reads like the text inside a larger picture.
+fn pad_frame(luma: &[u8], width: usize, height: usize) -> (Vec<u8>, usize, usize) {
+    if width == 0 || height == 0 {
+        return (Vec::new(), width, height);
+    }
+    let mut edge: Vec<u8> = Vec::with_capacity(2 * (width + height));
+    for x in 0..width {
+        edge.push(luma[x]);
+        edge.push(luma[(height - 1) * width + x]);
+    }
+    for y in 0..height {
+        edge.push(luma[y * width]);
+        edge.push(luma[y * width + width - 1]);
+    }
+    edge.sort_unstable();
+    let fill = edge[edge.len() / 2];
+
+    let wide = width + MARGIN * 2;
+    let tall = height + MARGIN * 2;
+    let mut out = vec![fill; wide * tall];
+    for y in 0..height {
+        let target = (y + MARGIN) * wide + MARGIN;
+        out[target..target + width].copy_from_slice(&luma[y * width..y * width + width]);
+    }
+    (out, wide, tall)
+}
+
 fn luma_of(frame: &Frame) -> Option<(Vec<u8>, usize, usize)> {
     if frame.bgra.is_empty() || frame.width == 0 || frame.height == 0 {
         return None;
@@ -149,27 +227,116 @@ fn luma_of(frame: &Frame) -> Option<(Vec<u8>, usize, usize)> {
     Some((luma, frame.width as usize, frame.height as usize))
 }
 
+/// How far a pixel leans away from the blue-purple the game paints its panels:
+/// the tempo line is yellow-green, so this isolates the glyphs the grey picture
+/// mixes into the background.
+fn chroma_of(frame: &Frame) -> Option<(Vec<u8>, usize, usize)> {
+    if frame.bgra.is_empty() || frame.width == 0 || frame.height == 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(frame.width as usize * frame.height as usize);
+    for pixel in frame.bgra.chunks_exact(4) {
+        let blue = f64::from(pixel[0]);
+        let green = f64::from(pixel[1]);
+        let red = f64::from(pixel[2]);
+        let value = ((red + green) / 2.0 - blue * 0.75 + 40.0).clamp(0.0, 255.0);
+        out.push(value.round() as u8);
+    }
+    Some((out, frame.width as usize, frame.height as usize))
+}
+
 /// Every rendering worth trying, cheapest and most faithful first.
-fn render(luma: &[u8], width: usize, height: usize, scale: u32) -> Vec<Canvas> {
-    let mut canvases: Vec<Canvas> = Vec::with_capacity(3);
+fn render(frame: &Frame, luma: &[u8], width: usize, height: usize, scale: u32) -> Vec<Canvas> {
+    render_with(frame, luma, width, height, scale, true)
+}
+
+/// The same list, with the colour-separated picture optional: locating sweeps the
+/// whole client area several times, so it only pays for the one rendering that
+/// carries the tinted game font.
+fn render_with(
+    frame: &Frame,
+    luma: &[u8],
+    width: usize,
+    height: usize,
+    scale: u32,
+    full_set: bool,
+) -> Vec<Canvas> {
+    let (luma, width, height) = pad_frame(luma, width, height);
+    let luma = luma.as_slice();
+    let mut canvases: Vec<Canvas> = Vec::with_capacity(6);
     // The engine refuses (or silently downsamples) anything larger than this, and
     // a silently downsampled strip reads worse than a small honest one.
     let cap = max_dimension();
     let fit = |w: usize, h: usize| -> u32 { (cap / w.max(h)).max(1).min(scale as usize) as u32 };
 
-    // The whole strip: smoothed grey, then a plain binary split.
     let mut histogram = [0u32; 256];
     for value in luma {
         histogram[*value as usize] += 1;
     }
     let threshold = otsu(&histogram, (width * height) as u32);
     let full = fit(width, height);
+
+    // Colour separation first: the tempo line is yellow-green on blue-purple
+    // panels, so this keeps the glyphs and throws the background away, and the
+    // grey picture of the same strip reads as nothing but noise.
+    if let Some((chroma, chroma_width, chroma_height)) = chroma_of(frame) {
+        let (chroma, chroma_width, chroma_height) = pad_frame(&chroma, chroma_width, chroma_height);
+        // Two fixed splits beat one automatic one here: the panels around the
+        // tempo line are saturated enough that Otsu puts the split too low and
+        // swallows the background with the glyphs.
+        for split in [90u8, 110, 130, 150] {
+            canvases.push(render_binary(
+                &chroma,
+                chroma_width,
+                chroma_height,
+                full,
+                split,
+                true,
+            ));
+        }
+    }
+
+    // A plain grey read, then the grey split, for everything that is not tinted.
     canvases.push(render_grey(luma, width, height, full));
+    if !full_set {
+        return canvases;
+    }
     canvases.push(render_binary(luma, width, height, full, threshold, true));
 
     // Polarity forced the other way, for a light strip with dark glyphs.
     canvases.push(render_binary(luma, width, height, full, 110, false));
+
+    // Same split, thickened: a glowing bitmap font breaks into thin strokes that
+    // the detector drops, and one pixel of growth puts them back together.
+    let (binary, binary_width, binary_height) =
+        render_binary(luma, width, height, full, threshold, true);
+    canvases.push(dilate(&binary, binary_width, binary_height));
     canvases
+}
+
+/// Grow every dark pixel by one so thin glyph strokes survive the detector.
+fn dilate(canvas: &[u8], width: usize, height: usize) -> Canvas {
+    let mut out = canvas.to_vec();
+    for y in 0..height {
+        for x in 0..width {
+            let index = (y * width + x) * 4;
+            if canvas[index] != 0 {
+                continue;
+            }
+            for (dy, dx) in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)] {
+                let ny = y as i32 + dy;
+                let nx = x as i32 + dx;
+                if nx < 0 || ny < 0 || nx as usize >= width || ny as usize >= height {
+                    continue;
+                }
+                let at = (ny as usize * width + nx as usize) * 4;
+                out[at] = 0;
+                out[at + 1] = 0;
+                out[at + 2] = 0;
+            }
+        }
+    }
+    (out, width, height)
 }
 
 /// Largest image the installed OCR engine accepts on either side.
@@ -270,13 +437,9 @@ pub struct Word {
     pub height: u32,
 }
 
-/// One line the engine reported, with its own box and the words inside it.
+/// One line the engine reported, with the words inside it.
 pub struct Line {
     pub text: String,
-    pub left: i32,
-    pub top: i32,
-    pub width: u32,
-    pub height: u32,
     pub words: Vec<Word>,
 }
 
@@ -296,29 +459,29 @@ pub struct TempoBox {
 /// geometry comes back from the recognition itself rather than from guessed tiles,
 /// which is what keeps the boxes on the text at every resolution.
 fn lines_of(frame: &Frame, scale: u32) -> Result<Vec<Line>, String> {
+    lines_with(frame, scale, false)
+}
+
+/// Line geometry from a chosen rendering set: locating pays only for the tinted
+/// picture, reading asks for every variant.
+fn lines_with(frame: &Frame, scale: u32, full_set: bool) -> Result<Vec<Line>, String> {
     let scale = scale.clamp(1, 6);
     let Some((luma, width, height)) = luma_of(frame) else {
         return Err("截图内容为空".to_string());
     };
     let cap = max_dimension();
-    let fit = (cap / width.max(height)).max(1).min(scale as usize) as u32;
+    let fit = (cap / (width + MARGIN * 2).max(height + MARGIN * 2))
+        .max(1)
+        .min(scale as usize) as u32;
     if fit < scale {
         // The engine would silently downsample, which defeats the upscale.
         return Ok(Vec::new());
     }
-    let mut histogram = [0u32; 256];
-    for value in &luma {
-        histogram[*value as usize] += 1;
-    }
-    let threshold = otsu(&histogram, (width * height) as u32);
 
     let engine = engine()?;
     let divisor = fit as f32;
     let mut out: Vec<Line> = Vec::new();
-    for (canvas, canvas_width, canvas_height) in [
-        render_grey(&luma, width, height, fit),
-        render_binary(&luma, width, height, fit, threshold, true),
-    ] {
+    for (canvas, canvas_width, canvas_height) in render_with(frame, &luma, width, height, fit, full_set) {
         let result = match recognize_result(&engine, &canvas, canvas_width, canvas_height) {
             Ok(result) => result,
             Err(error) if out.is_empty() => return Err(error),
@@ -353,8 +516,8 @@ fn lines_of(frame: &Frame, scale: u32) -> Result<Vec<Line>, String> {
                 };
                 let entry = Word {
                     text: word_text.to_string(),
-                    left: (rect.X / divisor).floor() as i32,
-                    top: (rect.Y / divisor).floor() as i32,
+                    left: (rect.X / divisor).floor() as i32 - MARGIN as i32,
+                    top: (rect.Y / divisor).floor() as i32 - MARGIN as i32,
                     width: ((rect.Width / divisor).ceil() as u32).max(1),
                     height: ((rect.Height / divisor).ceil() as u32).max(1),
                 };
@@ -369,10 +532,6 @@ fn lines_of(frame: &Frame, scale: u32) -> Result<Vec<Line>, String> {
             }
             out.push(Line {
                 text,
-                left,
-                top,
-                width: (right - left) as u32,
-                height: (bottom - top) as u32,
                 words: packed,
             });
         }
@@ -381,19 +540,60 @@ fn lines_of(frame: &Frame, scale: u32) -> Result<Vec<Line>, String> {
 }
 
 /// The position of every line that carries a tempo.
-pub fn tempo_boxes(frame: &Frame, scale: u32) -> Result<Vec<TempoBox>, String> {
+pub fn tempo_boxes(frame: &Frame, scale: u32, full_set: bool) -> Result<Vec<TempoBox>, String> {
     let mut out = Vec::new();
-    for line in lines_of(frame, scale)? {
-        let lowered = line.text.to_lowercase();
-        let bpm = super::parse::parse_bpm(&line.text);
-        if !lowered.contains("bpm") && bpm.is_none() {
+    for line in lines_with(frame, scale, full_set)? {
+        let line_bpm = super::parse::parse_bpm(&line.text);
+        let Some(label) = line
+            .words
+            .iter()
+            .position(|word| word.text.to_lowercase().contains("bpm"))
+        else {
+            // Without the unit there is no way to tell a tempo readout from a
+            // level or a score, so a bare number never earns a profile.
             continue;
-        }
+        };
+        let label = &line.words[label];
+        let number = line
+            .words
+            .iter()
+            .filter(|word| super::parse::parse_bpm(&word.text).is_some())
+            .min_by_key(|word| {
+                let gap = label.left - (word.left + word.width as i32);
+                (gap.unsigned_abs(), word.left)
+            });
+        let bpm = number
+            .and_then(|word| super::parse::parse_bpm(&word.text))
+            .or(line_bpm);
+        // The digits and the unit are two separate words: reading just those two
+        // survives an 11 px line, while the whole sentence does not. The stored
+        // box is therefore their union and not the line box.
+        let (left, top, right, bottom) = match number {
+            Some(word) => (
+                word.left.min(label.left),
+                word.top.min(label.top),
+                (word.left + word.width as i32).max(label.left + label.width as i32),
+                (word.top + word.height as i32).max(label.top + label.height as i32),
+            ),
+            None => {
+                // Only the unit was recognized: reach back for the digits that
+                // must sit in front of it, so the stored box can read the tempo
+                // rather than just the label.
+                let reach = label.width as i32 * 2;
+                let left = (label.left - reach).max(0);
+                (
+                    left,
+                    label.top,
+                    label.left + label.width as i32,
+                    label.top + label.height as i32,
+                )
+            }
+        };
         out.push(TempoBox {
-            left: line.left,
-            top: line.top,
-            width: line.width,
-            height: line.height,
+            left,
+            top,
+            width: (right - left).max(1) as u32,
+            height: (bottom - top).max(1) as u32,
             bpm,
         });
     }
@@ -460,7 +660,7 @@ pub(crate) fn read_with(engine: &OcrEngine, frame: &Frame, scale: u32) -> Result
         return Ok(String::new());
     };
     let mut best = String::new();
-    for (canvas, canvas_width, canvas_height) in render(&luma, width, height, scale) {
+    for (canvas, canvas_width, canvas_height) in render(frame, &luma, width, height, scale) {
         if let Ok(text) = recognize_with_engine(engine, &canvas, canvas_width, canvas_height) {
             if super::parse::parse_bpm(&text).is_some() {
                 return Ok(text);
@@ -472,4 +672,3 @@ pub(crate) fn read_with(engine: &OcrEngine, frame: &Frame, scale: u32) -> Result
     }
     Ok(best)
 }
-
