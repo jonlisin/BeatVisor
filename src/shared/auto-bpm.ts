@@ -24,6 +24,9 @@ export type Anchor = { bpm: number; width: number };
 
 export type Sample = { bpm: number; width: number; at: number };
 
+/** Which screen the reader believes it is watching. */
+export type Scene = "unknown" | "select" | "play";
+
 export type AutoSnapshot = {
   enabled: boolean;
   /** The BPM boxes, in slot order. */
@@ -53,6 +56,12 @@ export type AutoSnapshot = {
   /** Fitted slope: negative means a faster song gets a narrower shade. */
   exponent: number;
   overriding: boolean;
+  /** Width the shade is showing, as last reported by a window. */
+  shadeWidth: number | null;
+  /** Width held back while the shade sits at its shortest in the song list. */
+  armed: number | null;
+  /** "select" while waiting for the match, "play" once readings apply at once. */
+  scene: Scene;
 };
 
 export type PreviewResult = {

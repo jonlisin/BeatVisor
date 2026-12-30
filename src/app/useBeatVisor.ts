@@ -623,6 +623,13 @@ export function useBeatVisor() {
       if (cancelled) return;
       save(settingsRef.current);
       broadcast(settingsRef.current);
+      // Tell the BPM reader where the shade already sits: a shade left at its
+      // shortest means the player is still picking a song, so the width the tempo
+      // asks for has to wait for the match to start.
+      if (isTauri) {
+        void invokeTauri(commands.autoNoteShade, { width: settingsRef.current.width })
+          .catch((error: unknown) => console.error(t("同步挡板宽度失败："), error));
+      }
       void loadTargetWindows();
       // Let the overlay window report its scale factor first, so the DPI check
       // compares against the scale the masks are actually drawn at.

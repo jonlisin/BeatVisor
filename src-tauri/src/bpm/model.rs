@@ -23,6 +23,10 @@ const PRIOR_STRENGTH: f64 = 3.0;
 const HALF_LIFE_DAYS: f64 = 30.0;
 /// Upper bound on stored samples; the oldest are dropped first.
 const MAX_SAMPLES: usize = 400;
+/// Two samples this close in tempo describe the same stretch of the curve.
+const NEIGHBOUR_REACH: u32 = 6;
+/// A width this far from what nearby tempos already produced is a slip, not taste.
+const OUTLIER_GAP: u32 = 40;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -184,12 +188,24 @@ impl Engine {
     }
 
     /// Record one manual width choice. Returns false for values the model cannot
-    /// use (no BPM yet, or an out-of-range width).
+    /// use (no usable BPM, an out-of-range width, or a width it refuses to learn).
     pub fn add_sample(&mut self, bpm: u32, width: u32) -> bool {
         if !(BPM_MIN..=BPM_MAX).contains(&bpm) {
             return false;
         }
         let width = clamp_width(f64::from(width));
+        // The shortest width is the "get out of the way" setting the player uses
+        // while picking a song, not a width preference: learning it would drag the
+        // whole curve down to the floor.
+        if width <= WIDTH_MIN {
+            return false;
+        }
+        // A value far from what songs of a nearby tempo already produced comes from
+        // a slip — an overshooting drag, or a preset applied by hand — and bending the
+        // curve with it would misplace every song around that tempo.
+        if self.is_outlier(bpm, width) {
+            return false;
+        }
         self.samples.push(Sample {
             bpm,
             width,
@@ -208,11 +224,38 @@ impl Engine {
             self.samples.remove(index);
             self.invalidate();
         }
-    }
-
-    pub fn clear_samples(&mut self) {
+    }    pub fn clear_samples(&mut self) {
         self.samples.clear();
         self.invalidate();
+    }
+
+    /// Median width of the samples for tempos near `bpm`.
+    ///
+    /// The exact tempo is left out: changing one's mind about a song is the
+    /// player's right, and that is what the dwell window already guards against.
+    fn neighbour_width(&self, bpm: u32) -> Option<u32> {
+        let mut widths: Vec<u32> = self
+            .samples
+            .iter()
+            .filter(|sample| sample.bpm != bpm && sample.bpm.abs_diff(bpm) <= NEIGHBOUR_REACH)
+            .map(|sample| sample.width)
+            .collect();
+        if widths.is_empty() {
+            return None;
+        }
+        widths.sort_unstable();
+        Some(widths[widths.len() / 2])
+    }
+
+    /// True when the width contradicts every song of a similar tempo already seen.
+    ///
+    /// With nothing to compare against the sample is accepted: a player who prefers a
+    /// far wider shade than the shipped prior must be able to teach it.
+    fn is_outlier(&self, bpm: u32, width: u32) -> bool {
+        match self.neighbour_width(bpm) {
+            Some(near) => width.abs_diff(near) > OUTLIER_GAP,
+            None => false,
+        }
     }
 }
 
@@ -334,6 +377,28 @@ mod tests {
         assert!(engine.width_for(150) <= WIDTH_MAX);
         engine.add_anchor(120, 9000);
         assert_eq!(engine.width_for(120), WIDTH_MAX);
+    }
+
+    #[test]
+    fn the_shortest_width_is_never_learned() {
+        let mut engine = Engine::default();
+        // 20 px is the retracted shade used while picking a song, not a preference.
+        assert!(!engine.add_sample(120, WIDTH_MIN));
+        assert!(engine.samples.is_empty());
+        assert!(engine.add_sample(120, WIDTH_MIN + 1));
+    }
+
+    #[test]
+    fn a_value_far_from_its_neighbours_is_dropped() {
+        let mut engine = Engine::default();
+        assert!(engine.add_sample(120, 210));
+        // 124 BPM is next door to 120 BPM: 210 px is believable, 400 px is not.
+        assert!(!engine.add_sample(124, 400));
+        // The same tempo may change its mind; only the neighbourhood is judged.
+        assert!(engine.add_sample(120, 262));
+        // 130 BPM is out of reach of what is stored, so it stands on its own.
+        assert!(engine.add_sample(130, 400));
+        assert_eq!(engine.samples.len(), 3);
     }
 
     #[test]

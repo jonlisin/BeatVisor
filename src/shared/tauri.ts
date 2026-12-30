@@ -67,6 +67,7 @@ export const commands = {
   autoAddAnchor: "auto_add_anchor",
   autoRemoveAnchor: "auto_remove_anchor",
   autoNoteManual: "auto_note_manual",
+  autoNoteShade: "auto_note_shade",
   autoDeleteSample: "auto_delete_sample",
   autoResetLearning: "auto_reset_learning",
 } as const;
@@ -95,4 +96,5 @@ export const events = {
   autoBpmError: "auto-bpm-error",
   autoLearned: "auto-learned",
   autoCalibrated: "auto-calibrated",
+  autoArmed: "auto-armed",
 } as const;

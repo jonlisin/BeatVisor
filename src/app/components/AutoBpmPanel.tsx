@@ -20,6 +20,7 @@ import {
   type AutoSnapshot,
   type CursorAndScreen,
   type PreviewResult,
+  type Scene,
 } from "@/shared/auto-bpm";
 import { t } from "../../shared/i18n";
 
@@ -72,6 +73,9 @@ export function AutoBpmPanel({ currentWidth, onStatus }: Props) {
     }).then((stop) => stops.push(stop));
     void listenTauri<unknown>(events.autoCalibrated, () => {
       void reload();
+    }).then((stop) => stops.push(stop));
+    void listenTauri<{ armed: number | null; scene: Scene }>(events.autoArmed, (payload) => {
+      setSnapshot((previous) => (previous ? { ...previous, armed: payload.armed, scene: payload.scene } : previous));
     }).then((stop) => stops.push(stop));
     return () => {
       stops.forEach((stop) => stop());
@@ -272,7 +276,11 @@ export function AutoBpmPanel({ currentWidth, onStatus }: Props) {
               {preview?.text ? preview.text : snapshot?.lastText || t("尚未读取")}
             </p>
             <p className="truncate text-[10px] text-[color:var(--tx-3)]">
-              {region ? t("跟随游戏窗口 · 位置 {n}", { n: region.slot + 1 }) : t("尚未定位")}
+              {snapshot?.armed != null && snapshot?.scene === "select"
+                ? t("预备 {width} px · 进入游戏后应用", { width: snapshot.armed })
+                : region
+                  ? t("跟随游戏窗口 · 位置 {n}", { n: region.slot + 1 })
+                  : t("尚未定位")}
             </p>
           </div>
           {preview && (
@@ -387,7 +395,7 @@ export function AutoBpmPanel({ currentWidth, onStatus }: Props) {
           </div>
 
           <div className="mt-1 flex shrink-0 items-center gap-1.5">
-            <p className="min-w-0 flex-1 text-[10px] leading-snug text-[color:var(--tx-3)]">{t("样本按 30 天半衰期衰减；自动值不会被学习。")}</p>
+            <p className="min-w-0 flex-1 text-[10px] leading-snug text-[color:var(--tx-3)]">{t("样本按 30 天半衰期衰减；20 px、离邻近值过大的宽度与自动应用的宽度都不参与学习。")}</p>
             <GlassButton size="sm" className="h-[24px] shrink-0 btn-label" onClick={() => void resetLearning()}>{t("清空")}</GlassButton>
           </div>
         </GlassCard>

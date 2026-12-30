@@ -27,6 +27,9 @@ use model::{Engine, Reading, RegionProfile};
 pub const OVERRIDE_WINDOW: Duration = Duration::from_secs(8);
 /// A manual width has to stand this long before it counts as a preference.
 pub const SAMPLE_DWELL: Duration = Duration::from_secs(10);
+/// Ticks without a reading, once a tempo has been seen, before the reader accepts
+/// that the song list has given way to the match itself.
+pub const MATCH_START_MISSES: u32 = 3;
 /// Bumped when the meaning or the shape of a stored region changes. Version 2 stores
 /// the strip relative to the game's client area instead of the desktop; version 3
 /// keeps several slots; version 4 stores each slot as fractions of the client area,
@@ -65,6 +68,35 @@ pub struct PendingManual {
     pub at: Instant,
 }
 
+/// The screen the reader believes it is watching.
+///
+/// The game prints the tempo twice over: on the song-select list while a song is
+/// being picked, and again once the match has begun. The two need different
+/// behaviour, because the player retracts the shade to its shortest to see the
+/// song list, and only wants it back when the beat starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Scene {
+    Unknown,
+    Select,
+    Play,
+}
+
+impl Default for Scene {
+    fn default() -> Self {
+        Scene::Unknown
+    }
+}
+
+/// What one successful reading means for the shade.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// Move the shade to this width now.
+    Apply(u32),
+    /// Hold this width back until the match begins.
+    Hold(u32),
+}
+
 /// Runtime-only state: readings, the override clock and the pending sample.
 #[derive(Debug)]
 pub struct AutoRuntime {
@@ -80,6 +112,14 @@ pub struct AutoRuntime {
     pub failures: u32,
     /// True while the locator is scanning the game picture.
     pub calibrating: bool,
+    /// Width the shade is showing right now, as last reported by a window.
+    pub shade_width: Option<u32>,
+    /// Width held back while the shade sits at its shortest in the song list.
+    pub armed: Option<u32>,
+    /// Consecutive ticks without a reading after one had already been seen.
+    pub misses: u32,
+    /// The screen the reader thinks it is watching.
+    pub scene: Scene,
 }
 
 impl Default for AutoRuntime {
@@ -95,6 +135,10 @@ impl Default for AutoRuntime {
             source: None,
             failures: 0,
             calibrating: false,
+            shade_width: None,
+            armed: None,
+            misses: 0,
+            scene: Scene::Unknown,
         }
     }
 }
@@ -232,6 +276,58 @@ impl AutoState {
         // A change of mind cancels the automatic value for the rest of the window,
         // and forces the next reading to re-apply rather than compare against it.
         self.runtime.applied_width = None;
+        self.note_shade(width);
+    }
+
+    /// Remember the width the shade is showing.
+    ///
+    /// The reader needs this to tell a shade the player retracted while browsing
+    /// songs from one that is already in use, and to keep the armed width honest
+    /// after the player drags the shade by hand.
+    pub fn note_shade(&mut self, width: u32) {
+        self.runtime.shade_width = Some(model::clamp_width(f64::from(width)));
+    }
+
+    /// Decide what a freshly read tempo means for the shade.
+    ///
+    /// A shade sitting at its shortest belongs to the song list: the width this song
+    /// needs is held back, because moving it now would cover the list the player is
+    /// still reading. At any other width the match is on, so the tempo applies at
+    /// once.
+    pub fn decide(&mut self, width: u32) -> Action {
+        let retracted = self
+            .runtime
+            .shade_width
+            .is_some_and(|current| current <= model::WIDTH_MIN);
+        if retracted {
+            self.runtime.scene = Scene::Select;
+            self.runtime.armed = Some(width);
+            return Action::Hold(width);
+        }
+        self.runtime.scene = Scene::Play;
+        self.runtime.armed = None;
+        Action::Apply(width)
+    }
+
+    /// Account for a tick that produced no tempo, and return the width that is due
+    /// once the match starts.
+    ///
+    /// The song list row leaves the screen when the beat begins, so a run of missed
+    /// reads right after a reading is the cue that the held width is finally wanted.
+    /// One missed tick is only a blink and must move nothing.
+    pub fn note_miss(&mut self) -> Option<u32> {
+        self.runtime.misses = self.runtime.misses.saturating_add(1);
+        if self.runtime.misses < MATCH_START_MISSES || self.overriding() {
+            return None;
+        }
+        if self.runtime.scene != Scene::Select {
+            return None;
+        }
+        let width = self.runtime.armed.take()?;
+        self.runtime.scene = Scene::Play;
+        self.runtime.applied_width = Some(width);
+        self.runtime.shade_width = Some(width);
+        Some(width)
     }
 
     /// Commit a manual width once it has stood long enough, and return whether a
@@ -315,6 +411,12 @@ pub struct AutoSnapshot {
     pub prior_width: u32,
     pub exponent: f64,
     pub overriding: bool,
+    /// Width the shade is showing, as last reported by a window.
+    pub shade_width: Option<u32>,
+    /// Width held back while the shade sits at its shortest in the song list.
+    pub armed: Option<u32>,
+    /// "select" while the reader waits for the match, "play" once it applies.
+    pub scene: Scene,
 }
 
 impl AutoState {
@@ -349,6 +451,9 @@ impl AutoState {
             prior_width: self.config.engine.prior_width,
             exponent,
             overriding: self.overriding(),
+            shade_width: self.runtime.shade_width,
+            armed: self.runtime.armed,
+            scene: self.runtime.scene,
         }
     }
 }
@@ -536,5 +641,50 @@ mod tests {
     fn the_closest_preset_wins_when_two_are_in_reach() {
         let table = presets(&[(120, 220), (125, 200)]);
         assert_eq!(preset_width(124, &table), Some(200));
+    }
+
+    #[test]
+    fn a_retracted_shade_only_arms_the_width() {
+        let mut state = AutoState::default();
+        state.note_shade(model::WIDTH_MIN);
+        assert_eq!(state.decide(210), Action::Hold(210));
+        assert_eq!(state.runtime.armed, Some(210));
+        assert_eq!(state.runtime.scene, Scene::Select);
+    }
+
+    #[test]
+    fn any_other_width_is_applied_at_once() {
+        let mut state = AutoState::default();
+        state.note_shade(200);
+        assert_eq!(state.decide(210), Action::Apply(210));
+        assert_eq!(state.runtime.armed, None);
+        assert_eq!(state.runtime.scene, Scene::Play);
+    }
+
+    #[test]
+    fn the_armed_width_waits_for_a_run_of_misses() {
+        let mut state = AutoState::default();
+        state.note_shade(model::WIDTH_MIN);
+        let _ = state.decide(210);
+        assert_eq!(state.note_miss(), None);
+        assert_eq!(state.note_miss(), None);
+        // The song list row has left the screen: the match has begun.
+        assert_eq!(state.note_miss(), Some(210));
+        assert_eq!(state.runtime.armed, None);
+        assert_eq!(state.runtime.applied_width, Some(210));
+        assert_eq!(state.note_miss(), None, "already released");
+    }
+
+    #[test]
+    fn a_single_missed_tick_releases_nothing() {
+        let mut state = AutoState::default();
+        state.note_shade(model::WIDTH_MIN);
+        let _ = state.decide(210);
+        let _ = state.note_miss();
+        let _ = state.note_miss();
+        // A fresh reading clears the run, so a blink never counts as a start.
+        state.runtime.misses = 0;
+        assert_eq!(state.note_miss(), None);
+        assert_eq!(state.runtime.armed, Some(210));
     }
 }

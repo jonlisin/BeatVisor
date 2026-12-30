@@ -18,7 +18,7 @@ use tauri::{AppHandle, Emitter};
 use crate::state::AppState;
 use crate::store;
 
-use super::{calibrate_once, capture, ocr, parse, preset_width, AutoState, Reading};
+use super::{calibrate_once, capture, ocr, parse, preset_width, Action, AutoState, Reading};
 
 const TICK: Duration = Duration::from_millis(400);
 /// Differences below this are noise and must not move the shade.
@@ -121,6 +121,7 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
                     guard.runtime.bpm = Some(bpm);
                     guard.runtime.last_text = text.clone();
                     guard.runtime.failures = 0;
+                    guard.runtime.misses = 0;
                     if last_error.is_some() {
                         last_error = None;
                         guard.runtime.last_error = None;
@@ -146,24 +147,69 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
                     // A manual choice owns the width for a few seconds, and the
                     // shade is only moved when the change is big enough to see.
                     if !guard.overriding() {
-                        let previous = guard.runtime.applied_width;
-                        let should_apply = match previous {
-                            None => true,
-                            Some(last) => width.abs_diff(last) >= MIN_DELTA_PX,
-                        };
-                        if should_apply {
-                            guard.runtime.applied_width = Some(width);
-                            if let Err(error) = app.emit(
-                                "auto-width",
-                                serde_json::json!({ "width": width, "bpm": bpm, "source": source }),
-                            ) {
-                                eprintln!("Failed to publish the automatic width: {error}");
+                        let held_before = guard.runtime.armed;
+                        match guard.decide(width) {
+                            Action::Apply(target) => {
+                                let previous = guard.runtime.applied_width;
+                                let should_apply = match previous {
+                                    None => true,
+                                    Some(last) => target.abs_diff(last) >= MIN_DELTA_PX,
+                                };
+                                if should_apply {
+                                    guard.runtime.applied_width = Some(target);
+                                    guard.runtime.shade_width = Some(target);
+                                    if let Err(error) = app.emit(
+                                        "auto-width",
+                                        serde_json::json!({ "width": target, "bpm": bpm, "source": source }),
+                                    ) {
+                                        eprintln!("Failed to publish the automatic width: {error}");
+                                    }
+                                }
+                                if held_before.is_some() {
+                                    if let Err(error) = app.emit(
+                                        "auto-armed",
+                                        serde_json::json!({ "armed": null, "scene": "play" }),
+                                    ) {
+                                        eprintln!("Failed to publish the armed width: {error}");
+                                    }
+                                }
+                            }
+                            Action::Hold(held) => {
+                                // The shade sits at its shortest in the song list: the
+                                // width this song needs waits for the match to start.
+                                if held_before != Some(held) {
+                                    if let Err(error) = app.emit(
+                                        "auto-armed",
+                                        serde_json::json!({ "armed": held, "scene": "select" }),
+                                    ) {
+                                        eprintln!("Failed to publish the armed width: {error}");
+                                    }
+                                }
                             }
                         }
                     }
                 }
                 Err(message) => {
                     guard.runtime.failures = guard.runtime.failures.saturating_add(1);
+                    // The song list has left the screen. If a width was held back
+                    // while the player was browsing songs, the match has started and
+                    // that width is finally due.
+                    if let Some(width) = guard.note_miss() {
+                        let bpm = guard.runtime.bpm.unwrap_or(0);
+                        let source = guard.runtime.source.unwrap_or("curve");
+                        if let Err(error) = app.emit(
+                            "auto-width",
+                            serde_json::json!({ "width": width, "bpm": bpm, "source": source }),
+                        ) {
+                            eprintln!("Failed to publish the held width: {error}");
+                        }
+                        if let Err(error) = app.emit(
+                            "auto-armed",
+                            serde_json::json!({ "armed": null, "scene": "play" }),
+                        ) {
+                            eprintln!("Failed to publish the armed width: {error}");
+                        }
+                    }
                     // Once a tempo is known, a strip that stopped showing it — the
                     // song-select row during play, say — is not an error worth
                     // reporting: the last reading still drives the shade.

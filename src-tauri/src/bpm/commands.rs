@@ -313,6 +313,18 @@ pub fn auto_note_manual(state: State<'_, Arc<AppState>>, width: u32) -> Result<(
     Ok(())
 }
 
+/// Called when a window starts, so the reader knows which width the shade is
+/// showing before its first reading.
+///
+/// Unlike a manual change this is neither a preference nor does it take the width
+/// away from the reader: it only says where the shade currently sits.
+#[tauri::command]
+pub fn auto_note_shade(state: State<'_, Arc<AppState>>, width: u32) -> Result<(), String> {
+    let mut guard = state.auto.lock().map_err(|error| error.to_string())?;
+    guard.note_shade(width);
+    Ok(())
+}
+
 #[tauri::command]
 pub fn auto_delete_sample(
     app: tauri::AppHandle,

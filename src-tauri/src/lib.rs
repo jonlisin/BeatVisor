@@ -249,6 +249,7 @@ pub fn run() {
             bpm::commands::auto_add_anchor,
             bpm::commands::auto_remove_anchor,
             bpm::commands::auto_note_manual,
+            bpm::commands::auto_note_shade,
             bpm::commands::auto_delete_sample,
             bpm::commands::auto_reset_learning
         ])
