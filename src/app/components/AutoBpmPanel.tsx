@@ -103,7 +103,11 @@ export function AutoBpmPanel({ currentWidth, onStatus }: Props) {
     try {
       const cursor = await invokeTauri<CursorAndScreen>(commands.autoCursorAndScreen);
       setDraft((previous) => ({ ...previous, left: cursor.x, top: cursor.y }));
-      onStatus(t("已取光标位置 {x}, {y} 作为区域左上角", { x: cursor.x, y: cursor.y }));
+      onStatus(
+        cursor.relative
+          ? t("已取光标位置（相对游戏窗口）{x}, {y} 作为区域左上角", { x: cursor.x, y: cursor.y })
+          : t("已取光标位置 {x}, {y} 作为区域左上角", { x: cursor.x, y: cursor.y }),
+      );
     } catch (error) {
       onStatus(t("读取光标位置失败：{msg}", { msg: String(error) }));
     }
@@ -234,7 +238,9 @@ export function AutoBpmPanel({ currentWidth, onStatus }: Props) {
               {preview?.text ? preview.text : snapshot?.lastText || t("尚未读取")}
             </p>
             <p className="truncate text-[10px] text-[color:var(--tx-3)]">
-              {region ? `${region.id} · ${region.width}×${region.height}` : t("尚未保存识别区域")}
+              {region
+                ? `${snapshot?.following ? t("游戏窗口内") : t("桌面坐标")} · ${region.width}×${region.height}`
+                : t("尚未保存识别区域")}
             </p>
           </div>
           {preview && (

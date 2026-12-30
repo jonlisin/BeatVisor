@@ -4,9 +4,11 @@
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::{default_target, list_windows, track_window, window_bounds};
+pub use windows::{
+    client_origin, default_target, list_windows, track_window, window_bounds,
+};
 
 #[cfg(not(windows))]
 mod stub;
 #[cfg(not(windows))]
-pub use stub::{default_target, list_windows, track_window, window_bounds};
+pub use stub::{client_origin, default_target, list_windows, track_window, window_bounds};

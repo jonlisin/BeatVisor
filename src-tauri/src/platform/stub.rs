@@ -18,3 +18,7 @@ pub fn track_window(_app: AppHandle, _state: Arc<AppState>) {}
 pub fn window_bounds(_handle: isize) -> Option<(i32, i32, i32, i32)> {
     None
 }
+
+pub fn client_origin(_handle: isize) -> Option<(i32, i32)> {
+    None
+}

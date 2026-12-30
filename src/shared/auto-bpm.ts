@@ -25,6 +25,10 @@ export type Sample = { bpm: number; width: number; at: number };
 export type AutoSnapshot = {
   enabled: boolean;
   region: RegionProfile | null;
+  /** The region resolved to screen pixels; null while the followed window is gone. */
+  resolved: StripRect | null;
+  /** True when left/top are offsets inside the game window rather than the desktop. */
+  following: boolean;
   screenWidth: number;
   screenHeight: number;
   bpm: number | null;
@@ -61,6 +65,17 @@ export type CursorAndScreen = {
   screenTop: number;
   screenWidth: number;
   screenHeight: number;
+  /** True when x/y are offsets inside the followed window's client area. */
+  relative: boolean;
+};
+
+/** Where the framed strip actually sits on screen this tick. */
+export type StripRect = {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  relative: boolean;
 };
 
 export type AutoReading = { bpm: number; width: number; text: string };

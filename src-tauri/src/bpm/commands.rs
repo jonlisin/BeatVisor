@@ -5,9 +5,10 @@ use std::sync::Arc;
 use serde::Serialize;
 use tauri::State;
 
+use crate::platform;
 use crate::state::AppState;
 
-use super::{capture, model, ocr, parse, AutoSnapshot};
+use super::{capture, model, ocr, parse, AutoSnapshot, AutoState};
 
 /// One preview read: the crop itself plus whatever OCR and the parser made of it.
 #[derive(Clone, Debug, Serialize)]
@@ -57,12 +58,20 @@ pub struct CursorAndScreen {
     pub screen_height: u32,
     pub screen_left: i32,
     pub screen_top: i32,
+    /// True when x/y are offsets inside the followed window's client area.
+    pub relative: bool,
+}
+
+/// The window the shade follows; without one the strip is tied to the desktop.
+fn followed_window(state: &State<'_, Arc<AppState>>) -> Option<isize> {
+    state.target.lock().ok().and_then(|handle| *handle)
 }
 
 #[tauri::command]
 pub fn auto_snapshot(state: State<'_, Arc<AppState>>) -> Result<AutoSnapshot, String> {
+    let target = followed_window(&state);
     let mut guard = state.auto.lock().map_err(|error| error.to_string())?;
-    Ok(guard.snapshot())
+    Ok(guard.snapshot(target))
 }
 
 #[tauri::command]
@@ -71,13 +80,14 @@ pub fn auto_set_enabled(
     state: State<'_, Arc<AppState>>,
     enabled: bool,
 ) -> Result<AutoSnapshot, String> {
+    let target = followed_window(&state);
     let mut guard = state.auto.lock().map_err(|error| error.to_string())?;
     guard.config.enabled = enabled;
     guard.runtime.applied_width = None;
     guard.runtime.failures = 0;
     guard.runtime.pending = None;
     guard.save(&app);
-    Ok(guard.snapshot())
+    Ok(guard.snapshot(target))
 }
 
 #[tauri::command]
@@ -92,6 +102,7 @@ pub fn auto_set_region(
     if width < 8 || height < 8 {
         return Err("识别区域过小，至少 8 × 8 像素".to_string());
     }
+    let target = followed_window(&state);
     let mut guard = state.auto.lock().map_err(|error| error.to_string())?;
     let profile = guard.ensure_profile();
     let id = profile.id.clone();
@@ -104,19 +115,22 @@ pub fn auto_set_region(
     guard.config.active = Some(id);
     guard.dirty = true;
     guard.save(&app);
-    Ok(guard.snapshot())
+    Ok(guard.snapshot(target))
 }
 
 #[tauri::command]
 pub fn auto_preview(state: State<'_, Arc<AppState>>) -> Result<PreviewResult, String> {
     ocr::ensure_com();
-    let region = {
+    let target = followed_window(&state);
+    let profile = {
         let guard = state.auto.lock().map_err(|error| error.to_string())?;
         guard.active_region()
     }
     .ok_or_else(|| "当前分辨率还没有识别区域，请先在面板中保存一次".to_string())?;
+    let strip = AutoState::resolve(&profile, target)
+        .ok_or_else(|| "游戏窗口已最小化或不可见，暂时无法定位识别区域".to_string())?;
 
-    let frame = capture::capture(region.left, region.top, region.width, region.height)?;
+    let frame = capture::capture(strip.left, strip.top, strip.width, strip.height)?;
     let blank = frame.mean_luma() < 4.0;
 
     // Swap BGRA to RGBA and upscale 2× so the preview is legible at panel size.
@@ -188,10 +202,20 @@ pub fn auto_preview(state: State<'_, Arc<AppState>>) -> Result<PreviewResult, St
     }
 }
 
+/// Cursor position for framing the strip with the mouse.
+///
+/// When a game window is followed the position is reported inside its client area,
+/// which is exactly the coordinate space the stored offsets use.
 #[tauri::command]
-pub fn auto_cursor_and_screen() -> Result<CursorAndScreen, String> {
+pub fn auto_cursor_and_screen(state: State<'_, Arc<AppState>>) -> Result<CursorAndScreen, String> {
     let (x, y) = capture::cursor_position().ok_or_else(|| "读取光标位置失败".to_string())?;
     let (left, top, screen_width, screen_height) = capture::virtual_screen();
+    let origin = followed_window(&state).and_then(platform::client_origin);
+    let relative = origin.is_some();
+    let (x, y) = match origin {
+        Some((origin_x, origin_y)) => (x - origin_x, y - origin_y),
+        None => (x - left, y - top),
+    };
     Ok(CursorAndScreen {
         x,
         y,
@@ -199,6 +223,7 @@ pub fn auto_cursor_and_screen() -> Result<CursorAndScreen, String> {
         screen_height,
         screen_left: left,
         screen_top: top,
+        relative,
     })
 }
 
@@ -212,11 +237,12 @@ pub fn auto_add_anchor(
     if !(model::BPM_MIN..=model::BPM_MAX).contains(&bpm) {
         return Err("BPM 需在 60–220 之间".to_string());
     }
+    let target = followed_window(&state);
     let mut guard = state.auto.lock().map_err(|error| error.to_string())?;
     guard.config.engine.add_anchor(bpm, width);
     guard.dirty = true;
     guard.save(&app);
-    Ok(guard.snapshot())
+    Ok(guard.snapshot(target))
 }
 
 #[tauri::command]
@@ -225,11 +251,12 @@ pub fn auto_remove_anchor(
     state: State<'_, Arc<AppState>>,
     bpm: u32,
 ) -> Result<AutoSnapshot, String> {
+    let target = followed_window(&state);
     let mut guard = state.auto.lock().map_err(|error| error.to_string())?;
     guard.config.engine.remove_anchor(bpm);
     guard.dirty = true;
     guard.save(&app);
-    Ok(guard.snapshot())
+    Ok(guard.snapshot(target))
 }
 
 /// Called by the window whenever the player changes the width by hand.
@@ -249,11 +276,12 @@ pub fn auto_delete_sample(
     state: State<'_, Arc<AppState>>,
     index: usize,
 ) -> Result<AutoSnapshot, String> {
+    let target = followed_window(&state);
     let mut guard = state.auto.lock().map_err(|error| error.to_string())?;
     guard.config.engine.remove_sample(index);
     guard.dirty = true;
     guard.save(&app);
-    Ok(guard.snapshot())
+    Ok(guard.snapshot(target))
 }
 
 #[tauri::command]
@@ -261,10 +289,11 @@ pub fn auto_reset_learning(
     app: tauri::AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<AutoSnapshot, String> {
+    let target = followed_window(&state);
     let mut guard = state.auto.lock().map_err(|error| error.to_string())?;
     guard.config.engine.clear_samples();
     guard.runtime.pending = None;
     guard.dirty = true;
     guard.save(&app);
-    Ok(guard.snapshot())
+    Ok(guard.snapshot(target))
 }

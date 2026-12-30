@@ -13,7 +13,7 @@ use tauri::{AppHandle, Emitter};
 
 use crate::state::AppState;
 
-use super::{capture, ocr, parse, Reading};
+use super::{capture, ocr, parse, AutoState, Reading};
 
 const TICK: Duration = Duration::from_millis(700);
 /// Differences below this are noise and must not move the shade.
@@ -38,18 +38,33 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
                 }
             }
 
-            let (enabled, region) = match state.auto.lock() {
+            let target = state.target.lock().ok().and_then(|handle| *handle);
+            let (enabled, profile) = match state.auto.lock() {
                 Ok(guard) => (guard.config.enabled, guard.active_region()),
                 Err(_) => continue,
             };
-            let Some(region) = region else {
+            let Some(profile) = profile else {
                 continue;
             };
             if !enabled {
                 continue;
             }
 
-            let read = capture::capture(region.left, region.top, region.width, region.height)
+            // The framed strip lives inside the game picture, so it is re-resolved
+            // every tick: moving the window must not leave the reader looking at
+            // the old desktop pixels.
+            let Some(strip) = AutoState::resolve(&profile, target) else {
+                let message = "游戏窗口已最小化或不可见，暂停读取".to_string();
+                if let Ok(mut guard) = state.auto.lock() {
+                    if guard.runtime.last_error.as_deref() != Some(message.as_str()) {
+                        guard.runtime.last_error = Some(message.clone());
+                        let _ = app.emit("auto-bpm-error", serde_json::json!({ "message": message }));
+                    }
+                }
+                continue;
+            };
+
+            let read = capture::capture(strip.left, strip.top, strip.width, strip.height)
                 .map_err(|error| error)
                 .and_then(|frame| {
                     if frame.mean_luma() < 4.0 {

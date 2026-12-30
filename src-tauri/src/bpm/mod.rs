@@ -18,16 +18,24 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
+use crate::platform;
+
 use model::{Engine, Reading, RegionProfile};
 
 /// How long a manual width choice keeps the automatic value from taking over.
 pub const OVERRIDE_WINDOW: Duration = Duration::from_secs(8);
 /// A manual width has to stand this long before it counts as a preference.
 pub const SAMPLE_DWELL: Duration = Duration::from_secs(10);
+/// Bumped when the meaning of a stored region changes. Version 2 stores the strip
+/// relative to the game's client area instead of the desktop.
+pub const CONFIG_VERSION: u32 = 2;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AutoConfig {
+    /// 0 for files written before the strip became window-relative.
+    #[serde(default)]
+    pub version: u32,
     pub enabled: bool,
     pub profiles: Vec<RegionProfile>,
     pub active: Option<String>,
@@ -37,6 +45,7 @@ pub struct AutoConfig {
 impl Default for AutoConfig {
     fn default() -> Self {
         Self {
+            version: CONFIG_VERSION,
             enabled: false,
             profiles: Vec::new(),
             active: None,
@@ -92,11 +101,18 @@ pub struct AutoState {
 
 impl AutoState {
     pub fn load(app: &AppHandle) -> Self {
-        let config = config_file(app)
+        let mut config = config_file(app)
             .ok()
             .and_then(|path| fs::read_to_string(path).ok())
             .and_then(|contents| serde_json::from_str::<AutoConfig>(&contents).ok())
             .unwrap_or_default();
+        if config.version < CONFIG_VERSION {
+            // Version 1 stored desktop pixels; under the new meaning they would frame
+            // the wrong patch, so the region is re-framed rather than guessed at.
+            config.version = CONFIG_VERSION;
+            config.profiles.clear();
+            config.active = None;
+        }
         Self {
             config,
             runtime: AutoRuntime::default(),
@@ -142,6 +158,9 @@ impl AutoState {
     }
 
     /// The strip to read right now, if the app is on and this screen has one.
+    ///
+    /// The offsets inside the profile are taken from the game's client area, so the
+    /// framed strip follows the game window instead of a fixed desktop pixel.
     pub fn active_region(&self) -> Option<RegionProfile> {
         let (_, _, screen_width, screen_height) = capture::virtual_screen();
         let id = format!("{screen_width}x{screen_height}");
@@ -150,6 +169,26 @@ impl AutoState {
             .iter()
             .find(|profile| profile.id == id)
             .cloned()
+    }
+
+    /// Resolve the stored offsets against the game window as it is right now.
+    pub fn resolve(profile: &RegionProfile, target: Option<isize>) -> Option<StripRect> {
+        let (origin, relative) = match target {
+            // A followed window that is minimised or hidden has no client origin:
+            // reading then would grab whatever happens to sit at those pixels.
+            Some(handle) => (platform::client_origin(handle)?, true),
+            None => {
+                let (left, top, _, _) = capture::virtual_screen();
+                ((left, top), false)
+            }
+        };
+        Some(StripRect {
+            left: origin.0.saturating_add(profile.left),
+            top: origin.1.saturating_add(profile.top),
+            width: profile.width,
+            height: profile.height,
+            relative,
+        })
     }
 
     pub fn note_manual(&mut self, width: u32) {
@@ -203,12 +242,29 @@ pub fn config_file(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(directory)
 }
 
+/// Where the framed strip sits on screen for the current tick, in physical pixels.
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StripRect {
+    pub left: i32,
+    pub top: i32,
+    pub width: u32,
+    pub height: u32,
+    /// True when left/top were offset from the game window's client area.
+    pub relative: bool,
+}
+
 /// Everything the BPM panel needs, in one round trip.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AutoSnapshot {
     pub enabled: bool,
     pub region: Option<RegionProfile>,
+    /// The same region resolved to screen pixels; `None` when the followed window is
+    /// gone or minimised.
+    pub resolved: Option<StripRect>,
+    /// True when the strip follows the selected game window rather than the desktop.
+    pub following: bool,
     pub screen_width: u32,
     pub screen_height: u32,
     pub bpm: Option<u32>,
@@ -225,14 +281,20 @@ pub struct AutoSnapshot {
 }
 
 impl AutoState {
-    pub fn snapshot(&mut self) -> AutoSnapshot {
+    pub fn snapshot(&mut self, target: Option<isize>) -> AutoSnapshot {
         let (_, _, screen_width, screen_height) = capture::virtual_screen();
         let _ = self.ensure_profile();
         let lut = self.config.engine.lut();
         let exponent = self.config.engine.fit().1;
+        let region = self.active_region();
+        let resolved = region
+            .as_ref()
+            .and_then(|profile| AutoState::resolve(profile, target));
         AutoSnapshot {
             enabled: self.config.enabled,
-            region: self.active_region(),
+            region,
+            resolved,
+            following: target.is_some(),
             screen_width,
             screen_height,
             bpm: self.runtime.bpm,

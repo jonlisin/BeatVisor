@@ -60,6 +60,7 @@ unsafe extern "system" {
     fn IsWindowVisible(window: Hwnd) -> Bool;
     fn IsIconic(window: Hwnd) -> Bool;
     fn GetCursorPos(point: *mut Point) -> Bool;
+    fn ClientToScreen(window: Hwnd, point: *mut Point) -> Bool;
     fn GetAsyncKeyState(key: i32) -> i16;
     fn WindowFromPoint(point: Point) -> Hwnd;
     fn GetAncestor(window: Hwnd, flags: u32) -> Hwnd;
@@ -822,4 +823,17 @@ pub fn default_target() -> Option<isize> {
 /// Physical screen bounds of a window, used by the compatibility self-check.
 pub fn window_bounds(handle: isize) -> Option<(i32, i32, i32, i32)> {
     rect(handle).map(|bounds| (bounds.left, bounds.top, bounds.right, bounds.bottom))
+}
+
+/// Screen position of the window's client area, so a framed strip can be stored
+/// relative to the game picture instead of the desktop and keep following the
+/// window when it is moved.
+pub fn client_origin(handle: isize) -> Option<(i32, i32)> {
+    let window = handle as Hwnd;
+    if handle == 0 || unsafe { IsWindowVisible(window) } == 0 || unsafe { IsIconic(window) } != 0 {
+        return None;
+    }
+    let mut point = Point { x: 0, y: 0 };
+    let ok = unsafe { ClientToScreen(window, &mut point) };
+    (ok != 0).then_some((point.x, point.y))
 }
