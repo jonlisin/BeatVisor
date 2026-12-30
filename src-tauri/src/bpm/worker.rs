@@ -18,13 +18,16 @@ use tauri::{AppHandle, Emitter};
 use crate::state::AppState;
 use crate::store;
 
-use super::{capture, ocr, parse, preset_width, AutoState, Reading};
+use super::{calibrate_once, capture, ocr, parse, preset_width, AutoState, Reading};
 
 const TICK: Duration = Duration::from_millis(400);
 /// Differences below this are noise and must not move the shade.
 const MIN_DELTA_PX: u32 = 2;
+/// Background locate attempts before the panel's own button takes over.
+const MAX_ATTEMPTS: u32 = 4;
 
 pub fn spawn(app: AppHandle, state: Arc<AppState>) {
+    spawn_calibrator(app.clone(), state.clone());
     thread::spawn(move || {
         // WinRT needs an apartment on this thread before the first OCR call.
         ocr::ensure_com();
@@ -64,22 +67,6 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
                     continue;
                 };
                 resolved_any = true;
-                // A strip framed on a larger picture (or before the game was
-                // switched to windowed mode) would make the reader grab pixels
-                // outside the picture and report "no BPM found" forever; say what
-                // is actually wrong instead.
-                if strip.relative {
-                    if let Some((client_width, client_height)) = target.and_then(crate::platform::client_size) {
-                        let outside = profile.left + profile.width as i32 > client_width
-                            || profile.top + profile.height as i32 > client_height;
-                        if outside {
-                            read = Err("识别区域超出游戏窗口范围，请在游戏内重新框选左上角".to_string());
-                            continue;
-                        }
-                    }
-                }
-                // Both slots keep the factory default until the user frames them:
-                // reading the very same pixels twice per tick only wastes a read.
                 let key = (strip.left, strip.top, strip.width, strip.height);
                 if seen.contains(&key) {
                     continue;
@@ -93,15 +80,8 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
                                     .to_string(),
                             )
                         } else {
-                            ocr::recognize(&frame, 3)
+                            read_tempo(&frame)
                         }
-                    })
-                    .and_then(|text| {
-                        // The raw line is kept either way: it is what the panel shows
-                        // when a read fails, and the fastest way to fix a bad strip.
-                        parse::parse_bpm(&text)
-                            .map(|bpm| (bpm, text))
-                            .ok_or_else(|| "未在框选区域内找到 60–220 的 BPM 数字".to_string())
                     });
                 match attempt {
                     Ok(found) => {
@@ -184,15 +164,19 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
                 }
                 Err(message) => {
                     guard.runtime.failures = guard.runtime.failures.saturating_add(1);
-                    guard.runtime.last_error = Some(message.clone());
-                    // One notice per failure streak, not one per tick.
-                    if last_error.as_deref() != Some(message.as_str()) {
-                        last_error = Some(message.clone());
-                        if let Err(error) = app.emit(
-                            "auto-bpm-error",
-                            serde_json::json!({ "message": message }),
-                        ) {
-                            eprintln!("Failed to publish the read error: {error}");
+                    // Once a tempo is known, a strip that stopped showing it — the
+                    // song-select row during play, say — is not an error worth
+                    // reporting: the last reading still drives the shade.
+                    if guard.runtime.bpm.is_none() {
+                        guard.runtime.last_error = Some(message.clone());
+                        if last_error.as_deref() != Some(message.as_str()) {
+                            last_error = Some(message.clone());
+                            if let Err(error) = app.emit(
+                                "auto-bpm-error",
+                                serde_json::json!({ "message": message }),
+                            ) {
+                                eprintln!("Failed to publish the read error: {error}");
+                            }
                         }
                     }
                 }
@@ -200,6 +184,120 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
 
             if guard.dirty {
                 guard.save(&app);
+            }
+        }
+    });
+}
+
+/// Read one strip: the whole line first, then a tight zoom on the number alone when
+/// the line is too small for the engine to keep its digits.
+fn read_tempo(frame: &capture::Frame) -> Result<(u32, String), String> {
+    let text = ocr::recognize(frame, 3)?;
+    if let Some(bpm) = parse::parse_bpm(&text) {
+        return Ok((bpm, text));
+    }
+    if let Some(found) = zoom_on_number(frame) {
+        return Ok(found);
+    }
+    Err("未在框选区域内找到 60–220 的 BPM 数字".to_string())
+}
+
+/// Crop the word in front of "bpm" and read it on its own at a bigger upscale.
+///
+/// The in-game corner line is about 11 px tall, which is where the engine starts
+/// dropping digits from a whole phrase — but two or three digits on their own, with
+/// nothing else to distract it, often survive.
+fn zoom_on_number(frame: &capture::Frame) -> Option<(u32, String)> {
+    for scale in [3u32, 4] {
+        let Ok(words) = ocr::words(frame, scale) else {
+            continue;
+        };
+        let Some(index) = words
+            .iter()
+            .position(|word| word.text.to_lowercase().contains("bpm"))
+        else {
+            continue;
+        };
+        if index == 0 {
+            continue;
+        }
+        let number = &words[index - 1];
+        let pad = 4u32;
+        let x = (number.left - pad as i32).max(0) as u32;
+        let y = (number.top - pad as i32).max(0) as u32;
+        let width = (number.width + pad * 2).min(frame.width.saturating_sub(x));
+        let height = (number.height + pad * 2).min(frame.height.saturating_sub(y));
+        if width == 0 || height == 0 {
+            continue;
+        }
+        let Some(patch) = frame.crop(x, y, width, height) else {
+            continue;
+        };
+        if let Ok(text) = ocr::recognize(&patch, 6) {
+            if let Some(bpm) = parse::parse_bpm(&text) {
+                return Some((bpm, format!("{bpm} bpm")));
+            }
+        }
+    }
+    None
+}
+
+/// The locator, while the boxes are still a guess.
+/// A fresh install only has a seeded box, so the real ones are looked for in the
+/// background as soon as the game window is available and the feature is on. It
+/// stops for good once the picture has been calibrated once: the boxes are stored
+/// as fractions, so a resolution change does not invalidate them.
+fn spawn_calibrator(app: AppHandle, state: Arc<AppState>) {
+    thread::spawn(move || {
+        ocr::ensure_com();
+        let mut failures = 0u32;
+        loop {
+            // Give the game a moment to settle, and back off after a failed scan so
+            // an exclusive-fullscreen session is not hammered.
+            thread::sleep(TICK + Duration::from_secs(2 + u64::from(failures.min(4)) * 2));
+
+            let enabled = state
+                .auto
+                .lock()
+                .map(|guard| guard.config.enabled && guard.needs_calibration())
+                .unwrap_or(false);
+            if !enabled {
+                continue;
+            }
+            // Four passes is enough to cover the song-select screen, the countdown
+            // banner and the in-game corner. Past that the picture simply has no
+            // readable tempo on it; the panel's button retries on demand instead of
+            // scanning the game for the rest of the session.
+            if failures >= MAX_ATTEMPTS {
+                break;
+            }
+            let target = state.target.lock().ok().and_then(|handle| *handle);
+            if target.is_none() {
+                continue;
+            }
+            match calibrate_once(&app, &state) {
+                Ok(count) => {
+                    failures = 0;
+                    if let Err(error) = app.emit("auto-calibrated", serde_json::json!({ "boxes": count })) {
+                        eprintln!("Failed to announce the calibration: {error}");
+                    }
+                }
+                Err(error) => {
+                    failures += 1;
+                    if failures >= MAX_ATTEMPTS {
+                        let message = format!(
+                            "未能自动定位曲速显示位置（{error}）。请在游戏显示曲速的界面点「自动定位」重试。"
+                        );
+                        if let Ok(mut guard) = state.auto.lock() {
+                            guard.runtime.last_error = Some(message.clone());
+                        }
+                        if let Err(error) =
+                            app.emit("auto-bpm-error", serde_json::json!({ "message": message }))
+                        {
+                            eprintln!("Failed to publish the locate error: {error}");
+                        }
+                    }
+                }
             }
         }
     });

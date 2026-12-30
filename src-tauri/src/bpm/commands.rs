@@ -9,6 +9,7 @@ use crate::platform;
 use crate::state::AppState;
 use crate::store;
 
+use super::model::RegionProfile;
 use super::{capture, model, ocr, parse, preset_width, AutoSnapshot, AutoState};
 
 /// One preview read: the crop itself plus whatever OCR and the parser made of it.
@@ -105,24 +106,47 @@ pub fn auto_set_region(
         return Err("识别区域过小，至少 8 × 8 像素".to_string());
     }
     let target = followed_window(&state);
+    let (client_width, client_height) = target
+        .and_then(crate::platform::client_size)
+        .ok_or_else(|| "请先在「控制台」选中游戏窗口，再框选识别区域".to_string())?;
     let mut guard = state.auto.lock().map_err(|error| error.to_string())?;
     guard.ensure_profiles();
-    let id = guard
-        .active_regions()
-        .iter()
-        .find(|profile| profile.slot == slot)
-        .map(|profile| profile.id.clone())
-        .ok_or_else(|| "该区域槽位不可用".to_string())?;
-    if let Some(entry) = guard.config.profiles.iter_mut().find(|entry| entry.id == id) {
-        entry.left = left;
-        entry.top = top;
-        entry.width = width.min(2048);
-        entry.height = height.min(512);
+    // The manual box is stored as fractions of the client area, exactly like a
+    // located one, so it keeps working when the window is resized.
+    let profile = RegionProfile::from_pixels(
+        slot,
+        left,
+        top,
+        width.min(2048),
+        height.min(512),
+        client_width as u32,
+        client_height as u32,
+    );
+    match guard.config.profiles.iter_mut().find(|entry| entry.slot == slot) {
+        Some(entry) => *entry = profile,
+        None => guard.config.profiles.push(profile),
     }
-    guard.config.active = Some(id);
     guard.dirty = true;
     guard.save(&app);
     Ok(guard.snapshot(target))
+}
+
+/// Find the boxes by scanning the game picture, so no resolution-specific framing
+/// is ever needed.
+#[tauri::command]
+pub fn auto_calibrate(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<AutoSnapshot, String> {
+    let shared = state.inner().clone();
+    let found = crate::bpm::calibrate_once(&app, &shared);
+    let target = followed_window(&state);
+    let mut guard = state.auto.lock().map_err(|error| error.to_string())?;
+    let snapshot = guard.snapshot(target);
+    match found {
+        Ok(_) => Ok(snapshot),
+        Err(error) => Err(error),
+    }
 }
 
 #[tauri::command]
@@ -141,18 +165,6 @@ pub fn auto_preview(
     .ok_or_else(|| "该区域槽位不可用，请重新保存一次".to_string())?;
     let strip = AutoState::resolve(&profile, target)
         .ok_or_else(|| "游戏窗口已最小化或不可见，暂时无法定位识别区域".to_string())?;
-
-    // Fail early with a precise reason: a strip that hangs outside the game
-    // picture would otherwise be silently filled with desktop pixels.
-    if strip.relative {
-        if let Some((client_width, client_height)) = target.and_then(crate::platform::client_size) {
-            if profile.left + profile.width as i32 > client_width
-                || profile.top + profile.height as i32 > client_height
-            {
-                return Err("识别区域超出游戏窗口范围，请在游戏内重新框选左上角".to_string());
-            }
-        }
-    }
 
     let frame = capture::capture(strip.left, strip.top, strip.width, strip.height)?;
     let blank = frame.mean_luma() < 4.0;

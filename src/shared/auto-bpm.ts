@@ -9,15 +9,15 @@ export const WIDTH_MIN = 20;
 export const WIDTH_MAX = 500;
 
 export type RegionProfile = {
-  id: string;
-  screenWidth: number;
-  screenHeight: number;
-  /** 0 or 1: which of the two framed strips this is. */
+  /** 0–2: which of the three BPM spots this box belongs to. */
   slot: number;
-  left: number;
-  top: number;
-  width: number;
-  height: number;
+  /** Fractions of the game's client area, so one calibration fits every resolution. */
+  fx: number;
+  fy: number;
+  fw: number;
+  fh: number;
+  /** True once the automatic locator found this box. */
+  auto: boolean;
 };
 
 export type Anchor = { bpm: number; width: number };
@@ -26,8 +26,12 @@ export type Sample = { bpm: number; width: number; at: number };
 
 export type AutoSnapshot = {
   enabled: boolean;
-  /** Both framed strips for this resolution, in slot order. */
+  /** The BPM boxes, in slot order. */
   regions: RegionProfile[];
+  /** True while the boxes are still the seeded guess and the locator has not run. */
+  needsCalibration: boolean;
+  /** True while a scan is running right now. */
+  calibrating: boolean;
   /** The same strips resolved to screen pixels; empty while the game window is gone. */
   resolved: StripRect[];
   /** True when left/top are offsets inside the game window rather than the desktop. */

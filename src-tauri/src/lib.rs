@@ -243,6 +243,7 @@ pub fn run() {
             bpm::commands::auto_snapshot,
             bpm::commands::auto_set_enabled,
             bpm::commands::auto_set_region,
+            bpm::commands::auto_calibrate,
             bpm::commands::auto_preview,
             bpm::commands::auto_cursor_and_screen,
             bpm::commands::auto_add_anchor,

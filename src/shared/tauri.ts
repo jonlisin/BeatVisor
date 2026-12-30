@@ -61,6 +61,7 @@ export const commands = {
   autoSnapshot: "auto_snapshot",
   autoSetEnabled: "auto_set_enabled",
   autoSetRegion: "auto_set_region",
+  autoCalibrate: "auto_calibrate",
   autoPreview: "auto_preview",
   autoCursorAndScreen: "auto_cursor_and_screen",
   autoAddAnchor: "auto_add_anchor",
@@ -93,4 +94,5 @@ export const events = {
   autoWidth: "auto-width",
   autoBpmError: "auto-bpm-error",
   autoLearned: "auto-learned",
+  autoCalibrated: "auto-calibrated",
 } as const;

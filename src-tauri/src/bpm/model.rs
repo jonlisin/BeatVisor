@@ -216,45 +216,57 @@ impl Engine {
     }
 }
 
-/// Where one BPM strip sits, keyed by the size of the virtual desktop so a
-/// resolution change does not silently OCR the wrong patch, plus the slot it
-/// occupies: the game prints the tempo in more than one place (song-select row,
-/// the countdown banner, the in-game corner), and each place needs its own frame.
+/// Where one BPM strip sits, stored as fractions of the game's client area so a
+/// single calibration fits every resolution and every window size, plus the slot
+/// it occupies: the game prints the tempo in three fixed places (song-select row,
+/// countdown banner, in-game corner) and each place needs its own frame.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RegionProfile {
-    pub id: String,
-    pub screen_width: u32,
-    pub screen_height: u32,
-    /// 0 or 1: which of the two framed strips this is.
-    #[serde(default)]
     pub slot: u8,
-    pub left: i32,
-    pub top: i32,
-    pub width: u32,
-    pub height: u32,
+    /// Fractions of the client width / height (0..1).
+    pub fx: f32,
+    pub fy: f32,
+    pub fw: f32,
+    pub fh: f32,
+    /// True once the box was found by the automatic locator rather than seeded.
+    #[serde(default)]
+    pub auto: bool,
 }
 
-/// Framed strips per resolution. Two places are enough for the three spots the
-/// game uses, because the countdown banner and the song-select row share a region.
-pub const REGION_SLOTS: u8 = 2;
+/// The three spots the game uses; three boxes cover them all.
+pub const REGION_SLOTS: u8 = 3;
 
-/// Where a fresh slot starts: the corner of the game picture that usually holds
-/// the author / title / tempo line.
-pub const DEFAULT_SLOT: (i32, i32, u32, u32) = (110, 680, 240, 48);
+/// Where a fresh slot starts, as fractions: the in-game corner line that carries
+/// the author, the title and the tempo. It is a guess, good enough to read a
+/// tempo from and to be replaced by the automatic locator.
+pub const SEED_SLOT: (f32, f32, f32, f32) = (0.107, 0.885, 0.234, 0.0625);
 
 impl RegionProfile {
-    pub fn new(screen_width: u32, screen_height: u32, slot: u8) -> Self {
-        let (left, top, width, height) = DEFAULT_SLOT;
+    pub fn seed(slot: u8) -> Self {
+        let (fx, fy, fw, fh) = SEED_SLOT;
         Self {
-            id: format!("{screen_width}x{screen_height}#{slot}"),
-            screen_width,
-            screen_height,
             slot,
-            left,
-            top,
-            width,
-            height,
+            fx,
+            fy,
+            fw,
+            fh,
+            auto: false,
+        }
+    }
+
+    /// Rebuilt from a pixel box measured against a known client size, used by the
+    /// manual "pick the corner" fallback and by the locator.
+    pub fn from_pixels(slot: u8, left: i32, top: i32, width: u32, height: u32, client_width: u32, client_height: u32) -> Self {
+        let cw = client_width.max(1) as f32;
+        let ch = client_height.max(1) as f32;
+        Self {
+            slot,
+            fx: (left as f32 / cw).clamp(0.0, 1.0),
+            fy: (top as f32 / ch).clamp(0.0, 1.0),
+            fw: (width as f32 / cw).clamp(0.02, 1.0),
+            fh: (height as f32 / ch).clamp(0.01, 1.0),
+            auto: true,
         }
     }
 }

@@ -119,6 +119,25 @@ impl Frame {
         }
         sum / (self.bgra.len() / 4) as f64
     }
+
+    /// A sub-rectangle, so the locator can cut one capture into overlapping tiles
+    /// instead of grabbing the screen dozens of times.
+    pub fn crop(&self, x: u32, y: u32, width: u32, height: u32) -> Option<Frame> {
+        if x + width > self.width || y + height > self.height || width == 0 || height == 0 {
+            return None;
+        }
+        let mut bgra = Vec::with_capacity(width as usize * height as usize * 4);
+        for row in 0..height {
+            let start = ((y + row) as usize * self.width as usize + x as usize) * 4;
+            let end = start + width as usize * 4;
+            bgra.extend_from_slice(&self.bgra[start..end]);
+        }
+        Some(Frame {
+            width,
+            height,
+            bgra,
+        })
+    }
 }
 
 /// Grab `width × height` physical pixels with its top-left corner at `(left, top)`

@@ -9,6 +9,7 @@ pub mod commands;
 pub mod model;
 pub mod ocr;
 pub mod parse;
+pub mod scan;
 pub mod worker;
 
 use std::fs;
@@ -16,7 +17,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::platform;
 
@@ -28,8 +29,9 @@ pub const OVERRIDE_WINDOW: Duration = Duration::from_secs(8);
 pub const SAMPLE_DWELL: Duration = Duration::from_secs(10);
 /// Bumped when the meaning or the shape of a stored region changes. Version 2 stores
 /// the strip relative to the game's client area instead of the desktop; version 3
-/// keeps two slots per resolution.
-pub const CONFIG_VERSION: u32 = 3;
+/// keeps several slots; version 4 stores each slot as fractions of the client area,
+/// so one calibration fits every resolution.
+pub const CONFIG_VERSION: u32 = 4;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -76,6 +78,8 @@ pub struct AutoRuntime {
     /// "preset" or "curve": which table produced the applied width.
     pub source: Option<&'static str>,
     pub failures: u32,
+    /// True while the locator is scanning the game picture.
+    pub calibrating: bool,
 }
 
 impl Default for AutoRuntime {
@@ -90,6 +94,7 @@ impl Default for AutoRuntime {
             bpm: None,
             source: None,
             failures: 0,
+            calibrating: false,
         }
     }
 }
@@ -142,62 +147,76 @@ impl AutoState {
         }
     }
 
-    /// Both framed strips for the desktop in use, created on first use so the panel
-    /// has something to edit instead of an empty form.
+    /// The strips to read right now, one per slot, in slot order.
+    ///
+    /// A profile is stored as fractions of the game's client area, so one
+    /// calibration keeps working across window sizes and resolutions.
+    pub fn active_regions(&self) -> Vec<RegionProfile> {
+        let mut regions: Vec<RegionProfile> = self.config.profiles.clone();
+        regions.sort_by_key(|profile| profile.slot);
+        regions.dedup_by_key(|profile| profile.slot);
+        regions.truncate(model::REGION_SLOTS as usize);
+        regions
+    }
+
+    /// The framed strips for the game in use, seeded on first use so the reader
+    /// has somewhere to look before the locator has seen a song.
     pub fn ensure_profiles(&mut self) -> Vec<RegionProfile> {
-        let (_, _, screen_width, screen_height) = capture::virtual_screen();
-        let mut created = false;
-        for slot in 0..model::REGION_SLOTS {
-            let id = format!("{screen_width}x{screen_height}#{slot}");
-            if !self.config.profiles.iter().any(|profile| profile.id == id) {
-                self.config
-                    .profiles
-                    .push(RegionProfile::new(screen_width, screen_height, slot));
-                created = true;
-            }
-        }
-        if created {
+        if self.config.profiles.is_empty() {
+            self.config.profiles.push(RegionProfile::seed(0));
             self.dirty = true;
         }
         self.active_regions()
     }
 
-    /// The strips to read right now, one per slot, in slot order.
-    ///
-    /// The offsets inside a profile are taken from the game's client area, so a
-    /// framed strip follows the game window instead of a fixed desktop pixel.
-    pub fn active_regions(&self) -> Vec<RegionProfile> {
-        let (_, _, screen_width, screen_height) = capture::virtual_screen();
-        let mut regions: Vec<RegionProfile> = self
-            .config
-            .profiles
-            .iter()
-            .filter(|profile| {
-                profile.screen_width == screen_width && profile.screen_height == screen_height
-            })
-            .cloned()
-            .collect();
-        regions.sort_by_key(|profile| profile.slot);
-        regions.dedup_by_key(|profile| profile.slot);
-        regions
+    /// True while nothing has been auto-located yet, i.e. only seeded boxes exist.
+    pub fn needs_calibration(&self) -> bool {
+        !self.config.profiles.iter().any(|profile| profile.auto)
     }
 
-    /// Resolve the stored offsets against the game window as it is right now.
+    /// Replace the boxes with what the locator found, keeping the best one as the
+    /// primary read.
+    pub fn adopt_calibration(&mut self, found: Vec<RegionProfile>) {
+        if found.is_empty() {
+            return;
+        }
+        let mut boxes = found;
+        for (index, profile) in boxes.iter_mut().enumerate() {
+            profile.slot = index as u8;
+            profile.auto = true;
+        }
+        boxes.truncate(model::REGION_SLOTS as usize);
+        self.config.profiles = boxes;
+        self.config.active = None;
+        self.dirty = true;
+    }
+
+    /// Resolve a stored fraction against the game window as it is right now.
     pub fn resolve(profile: &RegionProfile, target: Option<isize>) -> Option<StripRect> {
-        let (origin, relative) = match target {
+        let ((left, top), (client_width, client_height), relative) = match target {
             // A followed window that is minimised or hidden has no client origin:
             // reading then would grab whatever happens to sit at those pixels.
-            Some(handle) => (platform::client_origin(handle)?, true),
+            Some(handle) => {
+                let origin = platform::client_origin(handle)?;
+                let size = platform::client_size(handle)?;
+                (origin, size, true)
+            }
             None => {
-                let (left, top, _, _) = capture::virtual_screen();
-                ((left, top), false)
+                let (left, top, width, height) = capture::virtual_screen();
+                ((left, top), (width as i32, height as i32), false)
             }
         };
+        let client_width = client_width.max(1) as f32;
+        let client_height = client_height.max(1) as f32;
+        let width = ((profile.fw * client_width).round() as i32).clamp(24, client_width as i32);
+        let height = ((profile.fh * client_height).round() as i32).clamp(12, client_height as i32);
+        let offset_x = (profile.fx * client_width).round() as i32;
+        let offset_y = (profile.fy * client_height).round() as i32;
         Some(StripRect {
-            left: origin.0.saturating_add(profile.left),
-            top: origin.1.saturating_add(profile.top),
-            width: profile.width,
-            height: profile.height,
+            left: left.saturating_add(offset_x),
+            top: top.saturating_add(offset_y),
+            width: width as u32,
+            height: height as u32,
             relative,
         })
     }
@@ -270,8 +289,12 @@ pub struct StripRect {
 #[serde(rename_all = "camelCase")]
 pub struct AutoSnapshot {
     pub enabled: bool,
-    /// Both framed strips for this resolution, in slot order.
+    /// The framed strips, in slot order.
     pub regions: Vec<RegionProfile>,
+    /// True while only a seeded box exists and the locator has not run yet.
+    pub needs_calibration: bool,
+    /// True while a scan is running right now.
+    pub calibrating: bool,
     /// The same strips resolved to screen pixels; empty while the followed window is
     /// gone or minimised.
     pub resolved: Vec<StripRect>,
@@ -308,6 +331,8 @@ impl AutoState {
         AutoSnapshot {
             enabled: self.config.enabled,
             regions,
+            needs_calibration: self.needs_calibration(),
+            calibrating: self.runtime.calibrating,
             resolved,
             following: target.is_some(),
             screen_width,
@@ -366,6 +391,61 @@ pub fn preset_width(bpm: u32, presets: &[(String, u32)]) -> Option<u32> {
         }
     }
     best.map(|(_, width)| width)
+}
+
+/// Run the locator once and keep what it found.
+///
+/// Shared by the panel button and the background calibrator, so both behave the
+/// same way: the boxes are stored as fractions and the current tempo is adopted
+/// immediately when the scan happened to see one.
+pub fn calibrate_once(
+    app: &AppHandle,
+    state: &std::sync::Arc<crate::state::AppState>,
+) -> Result<usize, String> {
+    let target = state.target.lock().ok().and_then(|handle| *handle);
+    let target = target.ok_or_else(|| "请先在「控制台」选中游戏窗口".to_string())?;
+
+    if let Ok(mut guard) = state.auto.lock() {
+        guard.runtime.calibrating = true;
+    }
+    ocr::ensure_com();
+    let result = scan::locate(target, Duration::from_secs(10));
+
+    let mut guard = state.auto.lock().map_err(|error| error.to_string())?;
+    guard.runtime.calibrating = false;
+    match result {
+        Ok(found) if !found.is_empty() => {
+            let tempo = found.iter().find_map(|entry| entry.bpm);
+            let profiles: Vec<RegionProfile> = found.into_iter().map(|entry| entry.profile).collect();
+            guard.adopt_calibration(profiles);
+            if let Some(bpm) = tempo {
+                guard.runtime.bpm = Some(bpm);
+            }
+            guard.save(app);
+            let count = guard.config.profiles.len();
+            drop(guard);
+            let _ = app.emit(
+                "auto-calibrated",
+                serde_json::json!({ "boxes": count, "bpm": tempo }),
+            );
+            Ok(count)
+        }
+        Ok(_) => {
+            guard.runtime.last_error = Some(
+                "没有在当前画面里找到 BPM 文字：请停留在一首歌曲显示曲速的界面再试".to_string(),
+            );
+            let message = guard.runtime.last_error.clone().unwrap_or_default();
+            drop(guard);
+            let _ = app.emit("auto-bpm-error", serde_json::json!({ "message": message }));
+            Err("没有在当前画面里找到 BPM 文字".to_string())
+        }
+        Err(error) => {
+            guard.runtime.last_error = Some(error.clone());
+            drop(guard);
+            let _ = app.emit("auto-bpm-error", serde_json::json!({ "message": error }));
+            Err(error)
+        }
+    }
 }
 
 #[cfg(test)]

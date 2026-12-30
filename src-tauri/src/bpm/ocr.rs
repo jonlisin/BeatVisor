@@ -10,7 +10,6 @@ use std::cell::RefCell;
 use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
 use windows::Media::Ocr::OcrEngine;
 use windows::Storage::Streams::DataWriter;
-use windows::core::HSTRING;
 
 use super::capture::Frame;
 
@@ -106,27 +105,29 @@ pub fn recognize(frame: &Frame, scale: u32) -> Result<String, String> {
         return Err("截图内容为空".to_string());
     };
     let canvases = render(&luma, width, height, scale);
-    let mut first: Option<String> = None;
+    let mut best = String::new();
     let mut last_error: Option<String> = None;
     for (canvas, canvas_width, canvas_height) in canvases {
         match recognize_canvas(&canvas, canvas_width, canvas_height) {
             Ok(text) => {
-                if first.is_none() {
-                    first = Some(text.clone());
-                }
-                // Digits survive binarisation poorly on tinted game text, so a
-                // second rendering often rescues a line the first one mangled.
+                // Only a tempo is worth returning early; otherwise keep the richest
+                // line, because an empty pass must not hide a later useful one.
                 if super::parse::parse_bpm(&text).is_some() {
                     return Ok(text);
+                }
+                if text.trim().chars().count() > best.trim().chars().count() {
+                    best = text;
                 }
             }
             Err(error) => last_error = Some(error),
         }
     }
-    match (first, last_error) {
-        (Some(text), _) => Ok(text),
-        (None, Some(error)) => Err(error),
-        (None, None) => Err("OCR 未返回内容".to_string()),
+    if !best.trim().is_empty() {
+        return Ok(best);
+    }
+    match last_error {
+        Some(error) => Err(error),
+        None => Ok(best),
     }
 }
 
@@ -257,6 +258,167 @@ fn render_binary(
 
 fn recognize_canvas(canvas: &[u8], width: usize, height: usize) -> Result<String, String> {
     let engine = engine()?;
+    recognize_with_engine(&engine, canvas, width, height)
+}
+
+/// One word as the engine placed it, in the frame's own pixels.
+pub struct Word {
+    pub text: String,
+    pub left: i32,
+    pub top: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// One line the engine reported, with its own box and the words inside it.
+pub struct Line {
+    pub text: String,
+    pub left: i32,
+    pub top: i32,
+    pub width: u32,
+    pub height: u32,
+    pub words: Vec<Word>,
+}
+
+/// Where one line of text sits in a captured frame, in the frame's own pixels.
+pub struct TempoBox {
+    pub left: i32,
+    pub top: i32,
+    pub width: u32,
+    pub height: u32,
+    pub bpm: Option<u32>,
+}
+
+/// Read the frame and return every line the engine placed, in frame pixels.
+///
+/// Two renderings are read: stretched grey, and a hard black-background split for
+/// the light-on-dark HUD the game draws. Each rendering is one OCR call, and the
+/// geometry comes back from the recognition itself rather than from guessed tiles,
+/// which is what keeps the boxes on the text at every resolution.
+fn lines_of(frame: &Frame, scale: u32) -> Result<Vec<Line>, String> {
+    let scale = scale.clamp(1, 6);
+    let Some((luma, width, height)) = luma_of(frame) else {
+        return Err("截图内容为空".to_string());
+    };
+    let cap = max_dimension();
+    let fit = (cap / width.max(height)).max(1).min(scale as usize) as u32;
+    if fit < scale {
+        // The engine would silently downsample, which defeats the upscale.
+        return Ok(Vec::new());
+    }
+    let mut histogram = [0u32; 256];
+    for value in &luma {
+        histogram[*value as usize] += 1;
+    }
+    let threshold = otsu(&histogram, (width * height) as u32);
+
+    let engine = engine()?;
+    let divisor = fit as f32;
+    let mut out: Vec<Line> = Vec::new();
+    for (canvas, canvas_width, canvas_height) in [
+        render_grey(&luma, width, height, fit),
+        render_binary(&luma, width, height, fit, threshold, true),
+    ] {
+        let result = match recognize_result(&engine, &canvas, canvas_width, canvas_height) {
+            Ok(result) => result,
+            Err(error) if out.is_empty() => return Err(error),
+            Err(_) => continue,
+        };
+        let lines = result
+            .Lines()
+            .map_err(|error| format!("OCR 结果读取失败：{error}"))?;
+        for index in 0..lines.Size().unwrap_or(0) {
+            let Ok(line) = lines.GetAt(index) else {
+                continue;
+            };
+            let text = line.Text().map(|value| value.to_string()).unwrap_or_default();
+            if text.trim().is_empty() {
+                continue;
+            }
+            let Ok(words) = line.Words() else {
+                continue;
+            };
+            let mut packed: Vec<Word> = Vec::new();
+            let (mut left, mut top) = (i32::MAX, i32::MAX);
+            let (mut right, mut bottom) = (i32::MIN, i32::MIN);
+            for word_index in 0..words.Size().unwrap_or(0) {
+                let Ok(word) = words.GetAt(word_index) else {
+                    continue;
+                };
+                let Ok(word_text) = word.Text() else {
+                    continue;
+                };
+                let Ok(rect) = word.BoundingRect() else {
+                    continue;
+                };
+                let entry = Word {
+                    text: word_text.to_string(),
+                    left: (rect.X / divisor).floor() as i32,
+                    top: (rect.Y / divisor).floor() as i32,
+                    width: ((rect.Width / divisor).ceil() as u32).max(1),
+                    height: ((rect.Height / divisor).ceil() as u32).max(1),
+                };
+                left = left.min(entry.left);
+                top = top.min(entry.top);
+                right = right.max(entry.left + entry.width as i32);
+                bottom = bottom.max(entry.top + entry.height as i32);
+                packed.push(entry);
+            }
+            if packed.is_empty() || right <= left || bottom <= top {
+                continue;
+            }
+            out.push(Line {
+                text,
+                left,
+                top,
+                width: (right - left) as u32,
+                height: (bottom - top) as u32,
+                words: packed,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// The position of every line that carries a tempo.
+pub fn tempo_boxes(frame: &Frame, scale: u32) -> Result<Vec<TempoBox>, String> {
+    let mut out = Vec::new();
+    for line in lines_of(frame, scale)? {
+        let lowered = line.text.to_lowercase();
+        let bpm = super::parse::parse_bpm(&line.text);
+        if !lowered.contains("bpm") && bpm.is_none() {
+            continue;
+        }
+        out.push(TempoBox {
+            left: line.left,
+            top: line.top,
+            width: line.width,
+            height: line.height,
+            bpm,
+        });
+    }
+    Ok(out)
+}
+
+/// Every word the engine can see, with its box, in reading order.
+///
+/// Used to take a second, tighter look at the number in front of "bpm": an 11 px
+/// HUD line loses digits when the whole phrase is read at once, while two or three
+/// digits alone survive a bigger upscale.
+pub fn words(frame: &Frame, scale: u32) -> Result<Vec<Word>, String> {
+    let mut out = Vec::new();
+    for line in lines_of(frame, scale)? {
+        out.extend(line.words);
+    }
+    Ok(out)
+}
+
+fn recognize_result(
+    engine: &OcrEngine,
+    canvas: &[u8],
+    width: usize,
+    height: usize,
+) -> Result<windows::Media::Ocr::OcrResult, String> {
     let writer = DataWriter::new().map_err(|error| format!("OCR 缓冲区创建失败：{error}"))?;
     writer
         .WriteBytes(canvas)
@@ -271,11 +433,43 @@ fn recognize_canvas(canvas: &[u8], width: usize, height: usize) -> Result<String
         height as i32,
     )
     .map_err(|error| format!("OCR 位图创建失败：{error}"))?;
-
-    let result: HSTRING = engine
+    engine
         .RecognizeAsync(&bitmap)
         .and_then(|operation| operation.join())
-        .and_then(|result| result.Text())
-        .map_err(|error| format!("OCR 识别失败：{error}"))?;
-    Ok(result.to_string())
+        .map_err(|error| format!("OCR 识别失败：{error}"))
 }
+
+fn recognize_with_engine(
+    engine: &OcrEngine,
+    canvas: &[u8],
+    width: usize,
+    height: usize,
+) -> Result<String, String> {
+    let result = recognize_result(engine, canvas, width, height)?;
+    result
+        .Text()
+        .map(|text| text.to_string())
+        .map_err(|error| format!("OCR 结果读取失败：{error}"))
+}
+
+/// Run the same variant sweep with a caller-chosen recogniser, so a language
+/// whose digits read better can be picked once and reused.
+pub(crate) fn read_with(engine: &OcrEngine, frame: &Frame, scale: u32) -> Result<String, String> {
+    let scale = scale.clamp(1, 6);
+    let Some((luma, width, height)) = luma_of(frame) else {
+        return Ok(String::new());
+    };
+    let mut best = String::new();
+    for (canvas, canvas_width, canvas_height) in render(&luma, width, height, scale) {
+        if let Ok(text) = recognize_with_engine(engine, &canvas, canvas_width, canvas_height) {
+            if super::parse::parse_bpm(&text).is_some() {
+                return Ok(text);
+            }
+            if text.trim().chars().count() > best.trim().chars().count() {
+                best = text;
+            }
+        }
+    }
+    Ok(best)
+}
+

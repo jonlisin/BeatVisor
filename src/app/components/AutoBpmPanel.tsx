@@ -1,5 +1,5 @@
-// "BPM 自动" panel: frame the strip the game prints the tempo in, watch the
-// reading, and steer the width model with anchors and learned samples.
+// "BPM 自动" panel: locate where the game prints the tempo, watch the reading,
+// and steer the width model with anchors and learned samples.
 //
 // The window is a fixed 552 px tall frame with no page scrolling, so the three
 // sections are laid out as one full-width card plus a two-column pair below it.
@@ -37,34 +37,25 @@ type Props = {
 export function AutoBpmPanel({ currentWidth, onStatus }: Props) {
   const [snapshot, setSnapshot] = useState<AutoSnapshot | null>(null);
   const [slot, setSlot] = useState(0);
-  const [draft, setDraft] = useState({ left: 110, top: 680, width: 240, height: 48 });
   const [preview, setPreview] = useState<PreviewResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [anchorBpm, setAnchorBpm] = useState("");
   const [anchorWidth, setAnchorWidth] = useState("");
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  const adopt = useCallback((next: AutoSnapshot, activeSlot: number) => {
+  const adopt = useCallback((next: AutoSnapshot) => {
     setSnapshot(next);
-    const profile = next.regions.find((region) => region.slot === activeSlot);
-    if (profile) {
-      setDraft({
-        left: profile.left,
-        top: profile.top,
-        width: profile.width,
-        height: profile.height,
-      });
-    }
+    setSlot((current) => (next.regions.some((region) => region.slot === current) ? current : next.regions[0]?.slot ?? 0));
   }, []);
 
   const reload = useCallback(async () => {
     if (!isTauri) return;
     try {
-      adopt(await invokeTauri<AutoSnapshot>(commands.autoSnapshot), slot);
+      adopt(await invokeTauri<AutoSnapshot>(commands.autoSnapshot));
     } catch (error) {
       onStatus(t("读取 BPM 设置失败：{msg}", { msg: String(error) }));
     }
-  }, [adopt, onStatus, slot]);
+  }, [adopt, onStatus]);
 
   useEffect(() => {
     void reload();
@@ -77,6 +68,9 @@ export function AutoBpmPanel({ currentWidth, onStatus }: Props) {
       setSnapshot((previous) => (previous ? { ...previous, lastError: payload.message } : previous));
     }).then((stop) => stops.push(stop));
     void listenTauri<unknown>(events.autoLearned, () => {
+      void reload();
+    }).then((stop) => stops.push(stop));
+    void listenTauri<unknown>(events.autoCalibrated, () => {
       void reload();
     }).then((stop) => stops.push(stop));
     return () => {
@@ -92,39 +86,54 @@ export function AutoBpmPanel({ currentWidth, onStatus }: Props) {
   const toggle = useCallback(async (enabled: boolean) => {
     setBusy(true);
     try {
-      adopt(await invokeTauri<AutoSnapshot>(commands.autoSetEnabled, { enabled }), slot);
+      adopt(await invokeTauri<AutoSnapshot>(commands.autoSetEnabled, { enabled }));
       onStatus(enabled ? t("已开启 BPM 自动挡屏") : t("已关闭 BPM 自动挡屏"));
     } catch (error) {
       onStatus(t("切换 BPM 自动挡屏失败：{msg}", { msg: String(error) }));
     } finally {
       setBusy(false);
     }
-  }, [adopt, onStatus, slot]);
+  }, [adopt, onStatus]);
 
+  /** Scan the game picture once and adopt every tempo box it finds. */
+  const calibrate = useCallback(async () => {
+    setBusy(true);
+    onStatus(t("正在自动定位 BPM 显示位置…"));
+    try {
+      const next = await invokeTauri<AutoSnapshot>(commands.autoCalibrate);
+      adopt(next);
+      onStatus(t("自动定位完成：已找到 {n} 处 BPM 显示位置", { n: next.regions.length }));
+    } catch (error) {
+      onStatus(t("自动定位未成功：{msg}", { msg: String(error) }));
+    } finally {
+      setBusy(false);
+    }
+  }, [adopt, onStatus]);
+
+  /** Fallback for unusual layouts: take the cursor as the box's top-left corner. */
   const pickCorner = useCallback(async () => {
     try {
       const cursor = await invokeTauri<CursorAndScreen>(commands.autoCursorAndScreen);
-      setDraft((previous) => ({ ...previous, left: cursor.x, top: cursor.y }));
+      adopt(await invokeTauri<AutoSnapshot>(commands.autoSetRegion, {
+        slot,
+        left: Math.round(cursor.x),
+        top: Math.round(cursor.y),
+        width: 240,
+        height: 48,
+      }));
       onStatus(
         cursor.relative
-          ? t("已取光标位置（相对游戏窗口）{x}, {y} 作为区域左上角", { x: cursor.x, y: cursor.y })
-          : t("已取光标位置 {x}, {y} 作为区域左上角", { x: cursor.x, y: cursor.y }),
+          ? t("已把光标位置（相对游戏窗口）{x}, {y} 作为位置 {n} 的左上角", { x: cursor.x, y: cursor.y, n: slot + 1 })
+          : t("已把光标位置 {x}, {y} 作为位置 {n} 的左上角", { x: cursor.x, y: cursor.y, n: slot + 1 }),
       );
     } catch (error) {
       onStatus(t("读取光标位置失败：{msg}", { msg: String(error) }));
     }
-  }, [onStatus]);
+  }, [adopt, onStatus, slot]);
 
-  const saveAndPreview = useCallback(async () => {
+  const runPreview = useCallback(async () => {
     setBusy(true);
     try {
-      adopt(await invokeTauri<AutoSnapshot>(commands.autoSetRegion, {
-        slot,
-        left: Math.round(draft.left),
-        top: Math.round(draft.top),
-        width: Math.round(draft.width),
-        height: Math.round(draft.height),
-      }), slot);
       const result = await invokeTauri<PreviewResult>(commands.autoPreview, { slot });
       setPreview(result);
       if (result.bpm) {
@@ -137,7 +146,7 @@ export function AutoBpmPanel({ currentWidth, onStatus }: Props) {
     } finally {
       setBusy(false);
     }
-  }, [adopt, currentWidth, draft, onStatus, slot]);
+  }, [currentWidth, onStatus, slot]);
 
   const addAnchor = useCallback(async () => {
     const bpm = Number(anchorBpm);
@@ -147,39 +156,39 @@ export function AutoBpmPanel({ currentWidth, onStatus }: Props) {
       return;
     }
     try {
-      adopt(await invokeTauri<AutoSnapshot>(commands.autoAddAnchor, { bpm: Math.round(bpm), width: Math.round(width) }), slot);
+      adopt(await invokeTauri<AutoSnapshot>(commands.autoAddAnchor, { bpm: Math.round(bpm), width: Math.round(width) }));
       setAnchorBpm("");
       setAnchorWidth("");
       onStatus(t("已添加锚点：{bpm} BPM → {width} px", { bpm: Math.round(bpm), width: Math.round(width) }));
     } catch (error) {
       onStatus(t("添加锚点失败：{msg}", { msg: String(error) }));
     }
-  }, [adopt, anchorBpm, anchorWidth, currentWidth, onStatus, slot]);
+  }, [adopt, anchorBpm, anchorWidth, currentWidth, onStatus]);
 
   const removeAnchor = useCallback(async (bpm: number) => {
     try {
-      adopt(await invokeTauri<AutoSnapshot>(commands.autoRemoveAnchor, { bpm }), slot);
+      adopt(await invokeTauri<AutoSnapshot>(commands.autoRemoveAnchor, { bpm }));
     } catch (error) {
       onStatus(t("移除锚点失败：{msg}", { msg: String(error) }));
     }
-  }, [adopt, onStatus, slot]);
+  }, [adopt, onStatus]);
 
   const deleteSample = useCallback(async (index: number) => {
     try {
-      adopt(await invokeTauri<AutoSnapshot>(commands.autoDeleteSample, { index }), slot);
+      adopt(await invokeTauri<AutoSnapshot>(commands.autoDeleteSample, { index }));
     } catch (error) {
       onStatus(t("删除样本失败：{msg}", { msg: String(error) }));
     }
-  }, [adopt, onStatus, slot]);
+  }, [adopt, onStatus]);
 
   const resetLearning = useCallback(async () => {
     try {
-      adopt(await invokeTauri<AutoSnapshot>(commands.autoResetLearning), slot);
+      adopt(await invokeTauri<AutoSnapshot>(commands.autoResetLearning));
       onStatus(t("已清空学习样本，曲线回到默认值"));
     } catch (error) {
       onStatus(t("清空学习样本失败：{msg}", { msg: String(error) }));
     }
-  }, [adopt, onStatus, slot]);
+  }, [adopt, onStatus]);
 
   const regions = snapshot?.regions ?? [];
   const region = regions.find((entry) => entry.slot === slot);
@@ -188,25 +197,17 @@ export function AutoBpmPanel({ currentWidth, onStatus }: Props) {
   const anchors = snapshot?.anchors ?? [];
   const errorLine = preview?.error ?? snapshot?.lastError;
   const source = snapshot?.source;
+  const calibrating = Boolean(snapshot?.calibrating);
+  const needsCalibration = Boolean(snapshot?.needsCalibration);
 
-  /** Show the drafted offsets of the other slot while keeping the edits on this one. */
   const chooseSlot = (next: number) => {
     setSlot(next);
     setPreview(null);
-    const profile = regions.find((entry) => entry.slot === next);
-    if (profile) {
-      setDraft({
-        left: profile.left,
-        top: profile.top,
-        width: profile.width,
-        height: profile.height,
-      });
-    }
   };
 
   return (
     <>
-      {/* ---- 1. Capture regions and the live reading ---- */}
+      {/* ---- 1. Where the tempo is read, and the live reading ---- */}
       <GlassCard className="shrink-0 px-3 py-2.5">
         <div className="flex items-baseline gap-2">
           <span className="shell-eyebrow shrink-0 whitespace-nowrap font-bold uppercase tracking-[0.13em] text-[color:var(--accent)]">{t("按曲速自动")}</span>
@@ -220,7 +221,7 @@ export function AutoBpmPanel({ currentWidth, onStatus }: Props) {
           <div className="min-w-0 flex-1">
             <Switch
               label={t("启用 BPM 自动挡屏")}
-              description={t("读取游戏界面上的 BPM，优先套用悬浮条的 BPM 预设")}
+              description={t("自动找到游戏中显示曲速的位置，优先套用悬浮条的 BPM 预设")}
               checked={Boolean(snapshot?.enabled)}
               onChange={(checked) => { if (!busy) void toggle(checked); }}
             />
@@ -228,62 +229,50 @@ export function AutoBpmPanel({ currentWidth, onStatus }: Props) {
         </div>
 
         <div className="mt-1.5 flex items-center gap-1.5">
-          {[0, 1].map((index) => (
-            <button
-              key={index}
-              type="button"
-              onClick={() => chooseSlot(index)}
-              className={`${CHIP} shrink-0 px-2 py-[3px] ${
-                slot === index
-                  ? "bg-[#7867ff]/25 font-bold text-[color:var(--accent)]"
-                  : "bg-[color:var(--fill-1)] text-[color:var(--tx-2)]"
-              }`}
-              title={t("切换要编辑的识别区域")}
-            >
-              {t("区域 {n}", { n: index + 1 })}
-            </button>
-          ))}
-          <span className="min-w-0 flex-1 truncate text-[10px] text-[color:var(--tx-3)]">
-            {regions.length > 0
-              ? t("每 0.4 秒依次读取 {n} 处", { n: regions.length })
-              : t("尚未保存识别区域")}
+          <GlassButton size="sm" className="h-[26px] shrink-0 btn-label" onClick={() => void calibrate()} disabled={busy || calibrating}>
+            {calibrating ? t("正在定位…") : t("自动定位")}
+          </GlassButton>
+          <span className="min-w-0 flex-1 truncate text-[10px] leading-snug text-[color:var(--tx-2)]">
+            {calibrating
+              ? t("正在扫描游戏画面，寻找显示曲速的位置…")
+              : needsCalibration
+                ? t("尚未定位，开启后会在后台自动寻找")
+                : t("已定位 {n} 处，每 0.4 秒依次读取", { n: regions.length })}
           </span>
         </div>
 
-        <div className="mt-1.5 grid grid-cols-4 gap-1.5">
-          {([
-            ["左", "left"],
-            ["上", "top"],
-            ["宽", "width"],
-            ["高", "height"],
-          ] as const).map(([label, key]) => (
-            <label key={key} className="flex min-w-0 flex-col gap-1">
-              <span className="text-[10px] text-[color:var(--tx-3)]">{t(label)}</span>
-              <input
-                type="number"
-                aria-label={t(label)}
-                value={draft[key]}
-                onChange={(event) => {
-                  const parsed = Number(event.target.value);
-                  if (Number.isFinite(parsed)) setDraft((previous) => ({ ...previous, [key]: parsed }));
-                }}
-                className={FIELD}
-              />
-            </label>
-          ))}
+        <div className="mt-1.5 flex items-center gap-1.5">
+          <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+            {regions.map((entry, index) => (
+              <button
+                key={entry.slot}
+                type="button"
+                onClick={() => chooseSlot(entry.slot)}
+                className={`${CHIP} shrink-0 ${
+                  slot === entry.slot
+                    ? "bg-[#7867ff]/25 font-bold text-[color:var(--accent)]"
+                    : "bg-[color:var(--fill-1)] text-[color:var(--tx-2)]"
+                }`}
+                title={t("切换要预览的位置")}
+              >
+                {t("位置 {n}", { n: index + 1 })}
+              </button>
+            ))}
+            {regions.length === 0 && (
+              <span className="shrink-0 text-[10px] text-[color:var(--tx-3)]">{t("尚未定位")}</span>
+            )}
+          </div>
+          <GlassButton size="sm" className="h-[26px] shrink-0 btn-label" onClick={() => void pickCorner()}>{t("手动框选")}</GlassButton>
+          <GlassButton size="sm" className="h-[26px] shrink-0 btn-label" onClick={() => void runPreview()} disabled={busy}>{t("预览")}</GlassButton>
         </div>
 
         <div className="mt-1 flex items-center gap-2">
-          <GlassButton size="sm" className="h-[26px] shrink-0 btn-label" onClick={() => void pickCorner()}>{t("取光标左上角")}</GlassButton>
-          <GlassButton size="sm" className="h-[26px] shrink-0 btn-label" onClick={() => void saveAndPreview()} disabled={busy}>{t("保存并预览")}</GlassButton>
           <div className="min-w-0 flex-1">
             <p className="truncate text-[11px] text-[color:var(--tx-2)]">
               {preview?.text ? preview.text : snapshot?.lastText || t("尚未读取")}
             </p>
             <p className="truncate text-[10px] text-[color:var(--tx-3)]">
-              {region
-                ? `${snapshot?.following ? t("游戏窗口内") : t("桌面坐标")} · ${t("区域 {n}", { n: region.slot + 1 })} ${region.width}×${region.height}`
-                : t("尚未保存识别区域")}
+              {region ? t("跟随游戏窗口 · 位置 {n}", { n: region.slot + 1 }) : t("尚未定位")}
             </p>
           </div>
           {preview && (
