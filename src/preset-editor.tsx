@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { createSettingsStore } from "@/shared/settings-store";
-import { clampPresetWidth, MASK_WIDTH_MAX, type WidthPreset } from "@/shared/settings";
+import { clampPresetWidth, MASK_WIDTH_MAX, PRESET_BPM_MAX, PRESET_BPM_MIN, presetLabel, type WidthPreset } from "@/shared/settings";
 import { installDesktopShell } from "@/shared/desktop-shell";
 import { LogicalSize } from "@tauri-apps/api/dpi";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -63,7 +63,7 @@ async function fitToContent(): Promise<number> {
 
 function PresetEditorApp() {
   const [target, setTarget] = useState<string>("new");
-  const [name, setName] = useState("");
+  const [bpmText, setBpmText] = useState<string>("");
   const [widthText, setWidthText] = useState<string>(String(store.settings.width));
   const [draftWidth, setDraftWidth] = useState<number>(store.settings.width);
   const [ready, setReady] = useState(false);
@@ -96,13 +96,15 @@ function PresetEditorApp() {
       if (preset && requestedTarget !== null) {
         setEditing(true);
         setTarget(String(requestedTarget));
-        setName(preset.name);
+        setBpmText(preset.bpm === null ? "" : String(preset.bpm));
         setWidthText(String(preset.width));
         setDraftWidth(preset.width);
       } else {
         setEditing(false);
         setTarget(presets.length < 30 ? "new" : "0");
-        setName(presets.length < 30 ? t("预设{seq}", { seq: presets.length + 1 }) : "");
+        // A new preset starts at the tempo the panel last read, so the common case
+        // (adding the song you are playing) needs only the width.
+        setBpmText("");
         setWidthText(String(store.settings.width));
         setDraftWidth(store.settings.width);
       }
@@ -142,12 +144,13 @@ function PresetEditorApp() {
     };
   }, [ready, requested, editing]);
 
-  const syncNameFromTarget = (nextTarget: string) => {
+  const syncBpmFromTarget = (nextTarget: string) => {
     const presets = store.settings.presets;
     if (nextTarget === "new") {
-      setName(t("预设{seq}", { seq: presets.length + 1 }));
+      setBpmText("");
     } else {
-      setName(presets[Number(nextTarget)]?.name ?? "");
+      const preset = presets[Number(nextTarget)];
+      setBpmText(preset?.bpm === null || preset === undefined ? "" : String(preset.bpm));
     }
   };
 
@@ -180,18 +183,20 @@ function PresetEditorApp() {
   };
 
   const handleSubmit = () => {
-    const trimmed = name.trim().slice(0, 24);
     const roundedWidth = clampPresetWidth(draftWidth);
-    if (!trimmed || !Number.isFinite(roundedWidth)) return;
+    const bpm = Math.round(Number(bpmText));
+    if (!Number.isInteger(bpm) || bpm < PRESET_BPM_MIN || bpm > PRESET_BPM_MAX) return;
+    if (!Number.isFinite(roundedWidth)) return;
 
     const presets = store.settings.presets.map((preset) => ({ ...preset }));
+    const name = `${bpm} BPM`;
     if (target === "new") {
       if (presets.length >= 30) return;
-      presets.push({ name: trimmed, width: roundedWidth, usageCount: 0, positionLocked: false });
+      presets.push({ bpm, name, width: roundedWidth, usageCount: 0, positionLocked: false });
     } else {
       const existing = presets[Number(target)];
       if (!existing) return;
-      presets[Number(target)] = { ...existing, name: trimmed, width: roundedWidth };
+      presets[Number(target)] = { ...existing, bpm, name, width: roundedWidth };
     }
     store.settings.presets = presets;
     store.save();
@@ -205,7 +210,7 @@ function PresetEditorApp() {
   const options = presets.length < 30 ? [<option key="new" value="new">{t("新增预设")}</option>] : [];
   presets.forEach((preset, index) => {
     options.push(
-      <option key={index} value={String(index)}>{t("覆盖：{name}（{width} px）", { name: t(preset.name || "未命名"), width: preset.width })}</option>,
+      <option key={index} value={String(index)}>{t("覆盖：{name}（{width} px）", { name: t(presetLabel(preset)), width: preset.width })}</option>,
     );
   });
 
@@ -216,7 +221,7 @@ function PresetEditorApp() {
           <div className="min-w-0">
             <h1 className="text-[18px] font-semibold">{editing ? t("编辑预设") : t("添加或覆盖宽度预设")}</h1>
             <p className="mt-1 text-[14px] opacity-70">
-              {editing ? t("修改这个预设的名称与宽度，保存后立即生效。") : t("保存常用挡板宽度，便于在控制台或悬浮条中调用。")}
+              {editing ? t("修改这个预设的 BPM 与宽度，保存后立即生效。") : t("保存常用挡板宽度，便于在控制台或悬浮条中调用。")}
             </p>
           </div>
           <button
@@ -236,7 +241,7 @@ function PresetEditorApp() {
             <span className="text-sm text-[color:var(--tx-2)]">{t("操作")}</span>
             <select
               value={target}
-              onChange={(e) => { setTarget(e.target.value); syncNameFromTarget(e.target.value); }}
+              onChange={(e) => { setTarget(e.target.value); syncBpmFromTarget(e.target.value); }}
               className="h-11 rounded-full bg-[color:var(--fill-2)] px-4 text-sm text-[color:var(--tx-1)] outline-none"
             >
               {options}
@@ -244,16 +249,20 @@ function PresetEditorApp() {
           </label>
           )}
           <label className="flex flex-col gap-1.5">
-            <span className="text-sm text-[color:var(--tx-2)]">{t("名称")}</span>
+            <span className="text-sm text-[color:var(--tx-2)]">{t("BPM 数值（60–220）")}</span>
             <input
-              aria-label={t("预设名称")}
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              maxLength={24}
-              placeholder={t("预设名称")}
+              aria-label={t("BPM 数值（60–220）")}
+              type="number"
+              min={PRESET_BPM_MIN}
+              max={PRESET_BPM_MAX}
+              step={1}
+              inputMode="numeric"
+              value={bpmText}
+              onChange={(e) => setBpmText(e.target.value)}
+              placeholder="128"
               className="h-11 rounded-full bg-[color:var(--fill-2)] px-4 text-sm text-[color:var(--tx-1)] outline-none placeholder:text-[color:var(--tx-3)] focus:bg-[color:var(--fill-3)]"
             />
+            <span className="px-1 text-xs text-[color:var(--tx-3)]">{t("名称按 BPM 自动生成，如 128 BPM")}</span>
           </label>
           <label className="flex flex-col gap-1.5">
             <span className="text-sm text-[color:var(--tx-2)]">{t("宽度（px）")}</span>

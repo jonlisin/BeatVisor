@@ -12,6 +12,8 @@ export type RegionProfile = {
   id: string;
   screenWidth: number;
   screenHeight: number;
+  /** 0 or 1: which of the two framed strips this is. */
+  slot: number;
   left: number;
   top: number;
   width: number;
@@ -24,15 +26,18 @@ export type Sample = { bpm: number; width: number; at: number };
 
 export type AutoSnapshot = {
   enabled: boolean;
-  region: RegionProfile | null;
-  /** The region resolved to screen pixels; null while the followed window is gone. */
-  resolved: StripRect | null;
+  /** Both framed strips for this resolution, in slot order. */
+  regions: RegionProfile[];
+  /** The same strips resolved to screen pixels; empty while the game window is gone. */
+  resolved: StripRect[];
   /** True when left/top are offsets inside the game window rather than the desktop. */
   following: boolean;
   screenWidth: number;
   screenHeight: number;
   bpm: number | null;
   width: number | null;
+  /** Where the applied width came from: a BPM preset, or the learned curve. */
+  source: "preset" | "curve" | null;
   lastText: string;
   lastError: string | null;
   /** 60–220, index 0 is BPM 60. */

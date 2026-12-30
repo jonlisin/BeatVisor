@@ -26,9 +26,10 @@ use model::{Engine, Reading, RegionProfile};
 pub const OVERRIDE_WINDOW: Duration = Duration::from_secs(8);
 /// A manual width has to stand this long before it counts as a preference.
 pub const SAMPLE_DWELL: Duration = Duration::from_secs(10);
-/// Bumped when the meaning of a stored region changes. Version 2 stores the strip
-/// relative to the game's client area instead of the desktop.
-pub const CONFIG_VERSION: u32 = 2;
+/// Bumped when the meaning or the shape of a stored region changes. Version 2 stores
+/// the strip relative to the game's client area instead of the desktop; version 3
+/// keeps two slots per resolution.
+pub const CONFIG_VERSION: u32 = 3;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,6 +73,8 @@ pub struct AutoRuntime {
     pub pending: Option<PendingManual>,
     pub applied_width: Option<u32>,
     pub bpm: Option<u32>,
+    /// "preset" or "curve": which table produced the applied width.
+    pub source: Option<&'static str>,
     pub failures: u32,
 }
 
@@ -85,6 +88,7 @@ impl Default for AutoRuntime {
             pending: None,
             applied_width: None,
             bpm: None,
+            source: None,
             failures: 0,
         }
     }
@@ -107,8 +111,10 @@ impl AutoState {
             .and_then(|contents| serde_json::from_str::<AutoConfig>(&contents).ok())
             .unwrap_or_default();
         if config.version < CONFIG_VERSION {
-            // Version 1 stored desktop pixels; under the new meaning they would frame
-            // the wrong patch, so the region is re-framed rather than guessed at.
+            // Older files frame strips with another meaning (desktop pixels, or a
+            // single slot), so they are re-framed rather than guessed at. The curve,
+            // its anchors and the learned samples stay: they describe widths, not
+            // pixels.
             config.version = CONFIG_VERSION;
             config.profiles.clear();
             config.active = None;
@@ -136,39 +142,44 @@ impl AutoState {
         }
     }
 
-    /// The profile matching the desktop in use, created on first use so the tile
+    /// Both framed strips for the desktop in use, created on first use so the panel
     /// has something to edit instead of an empty form.
-    pub fn ensure_profile(&mut self) -> RegionProfile {
+    pub fn ensure_profiles(&mut self) -> Vec<RegionProfile> {
         let (_, _, screen_width, screen_height) = capture::virtual_screen();
-        let id = format!("{screen_width}x{screen_height}");
-        if !self.config.profiles.iter().any(|profile| profile.id == id) {
-            self.config.profiles.push(RegionProfile::new(screen_width, screen_height));
+        let mut created = false;
+        for slot in 0..model::REGION_SLOTS {
+            let id = format!("{screen_width}x{screen_height}#{slot}");
+            if !self.config.profiles.iter().any(|profile| profile.id == id) {
+                self.config
+                    .profiles
+                    .push(RegionProfile::new(screen_width, screen_height, slot));
+                created = true;
+            }
+        }
+        if created {
             self.dirty = true;
         }
-        if self.config.active.as_deref() != Some(id.as_str()) {
-            self.config.active = Some(id.clone());
-            self.dirty = true;
-        }
-        self.config
-            .profiles
-            .iter()
-            .find(|profile| profile.id == id)
-            .cloned()
-            .unwrap_or_else(|| RegionProfile::new(screen_width, screen_height))
+        self.active_regions()
     }
 
-    /// The strip to read right now, if the app is on and this screen has one.
+    /// The strips to read right now, one per slot, in slot order.
     ///
-    /// The offsets inside the profile are taken from the game's client area, so the
+    /// The offsets inside a profile are taken from the game's client area, so a
     /// framed strip follows the game window instead of a fixed desktop pixel.
-    pub fn active_region(&self) -> Option<RegionProfile> {
+    pub fn active_regions(&self) -> Vec<RegionProfile> {
         let (_, _, screen_width, screen_height) = capture::virtual_screen();
-        let id = format!("{screen_width}x{screen_height}");
-        self.config
+        let mut regions: Vec<RegionProfile> = self
+            .config
             .profiles
             .iter()
-            .find(|profile| profile.id == id)
+            .filter(|profile| {
+                profile.screen_width == screen_width && profile.screen_height == screen_height
+            })
             .cloned()
+            .collect();
+        regions.sort_by_key(|profile| profile.slot);
+        regions.dedup_by_key(|profile| profile.slot);
+        regions
     }
 
     /// Resolve the stored offsets against the game window as it is right now.
@@ -259,16 +270,19 @@ pub struct StripRect {
 #[serde(rename_all = "camelCase")]
 pub struct AutoSnapshot {
     pub enabled: bool,
-    pub region: Option<RegionProfile>,
-    /// The same region resolved to screen pixels; `None` when the followed window is
+    /// Both framed strips for this resolution, in slot order.
+    pub regions: Vec<RegionProfile>,
+    /// The same strips resolved to screen pixels; empty while the followed window is
     /// gone or minimised.
-    pub resolved: Option<StripRect>,
-    /// True when the strip follows the selected game window rather than the desktop.
+    pub resolved: Vec<StripRect>,
+    /// True when the strips follow the selected game window rather than the desktop.
     pub following: bool,
     pub screen_width: u32,
     pub screen_height: u32,
     pub bpm: Option<u32>,
     pub width: Option<u32>,
+    /// Where the applied width came from: a preset labelled with this BPM, or the curve.
+    pub source: Option<&'static str>,
     pub last_text: String,
     pub last_error: Option<String>,
     pub lut: Vec<u32>,
@@ -283,22 +297,24 @@ pub struct AutoSnapshot {
 impl AutoState {
     pub fn snapshot(&mut self, target: Option<isize>) -> AutoSnapshot {
         let (_, _, screen_width, screen_height) = capture::virtual_screen();
-        let _ = self.ensure_profile();
+        let _ = self.ensure_profiles();
         let lut = self.config.engine.lut();
         let exponent = self.config.engine.fit().1;
-        let region = self.active_region();
-        let resolved = region
-            .as_ref()
-            .and_then(|profile| AutoState::resolve(profile, target));
+        let regions = self.active_regions();
+        let resolved: Vec<StripRect> = regions
+            .iter()
+            .filter_map(|profile| AutoState::resolve(profile, target))
+            .collect();
         AutoSnapshot {
             enabled: self.config.enabled,
-            region,
+            regions,
             resolved,
             following: target.is_some(),
             screen_width,
             screen_height,
             bpm: self.runtime.bpm,
             width: self.runtime.applied_width,
+            source: self.runtime.source,
             last_text: self.runtime.last_text.clone(),
             last_error: self.runtime.last_error.clone(),
             lut,
@@ -309,5 +325,87 @@ impl AutoState {
             exponent,
             overriding: self.overriding(),
         }
+    }
+}
+
+/// How far a preset is allowed to stand in for a tempo it does not name exactly.
+pub const PRESET_REACH: u32 = 10;
+
+/// The tempo a preset label names, e.g. "128 BPM" → 128.
+///
+/// Presets are the player's own table, so the label is the only place their BPM
+/// lives; scanning its digits also reads the older free-text names.
+pub fn label_bpm(label: &str) -> Option<u32> {
+    let digits: String = label
+        .chars()
+        .map(|character| if character.is_ascii_digit() { character } else { ' ' })
+        .collect();
+    digits
+        .split_whitespace()
+        .filter_map(|run| run.parse::<u32>().ok())
+        .find(|bpm| (model::BPM_MIN..=model::BPM_MAX).contains(bpm))
+}
+
+/// Width from the player's BPM presets: an exact match wins, otherwise the closest
+/// preset within [`PRESET_REACH`]. `None` means the learned curve decides.
+pub fn preset_width(bpm: u32, presets: &[(String, u32)]) -> Option<u32> {
+    let mut best: Option<(u32, u32)> = None;
+    for (label, width) in presets {
+        let Some(preset_bpm) = label_bpm(label) else {
+            continue;
+        };
+        let distance = preset_bpm.abs_diff(bpm);
+        if distance > PRESET_REACH {
+            continue;
+        }
+        if best.is_none_or(|(best_distance, _)| distance < best_distance) {
+            best = Some((distance, *width));
+        }
+        if distance == 0 {
+            break;
+        }
+    }
+    best.map(|(_, width)| width)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn presets(entries: &[(u32, u32)]) -> Vec<(String, u32)> {
+        entries
+            .iter()
+            .map(|(bpm, width)| (format!("{bpm} BPM"), *width))
+            .collect()
+    }
+
+    #[test]
+    fn a_preset_label_names_its_tempo() {
+        assert_eq!(label_bpm("128 BPM"), Some(128));
+        assert_eq!(label_bpm("128bpm"), Some(128));
+        // Older free-text names still carry the number.
+        assert_eq!(label_bpm("慢歌 90"), Some(90));
+        assert_eq!(label_bpm("3000 像素"), None, "out-of-range numbers are ignored");
+        assert_eq!(label_bpm("默认"), None);
+    }
+
+    #[test]
+    fn an_exact_preset_wins() {
+        let table = presets(&[(90, 260), (128, 190), (160, 150)]);
+        assert_eq!(preset_width(128, &table), Some(190));
+    }
+
+    #[test]
+    fn a_near_preset_stands_in_but_a_distant_one_does_not() {
+        let table = presets(&[(128, 190)]);
+        assert_eq!(preset_width(132, &table), Some(190), "within reach");
+        assert_eq!(preset_width(150, &table), None, "outside reach falls back to the curve");
+        assert_eq!(preset_width(120, &presets(&[])), None, "no presets at all");
+    }
+
+    #[test]
+    fn the_closest_preset_wins_when_two_are_in_reach() {
+        let table = presets(&[(120, 220), (125, 200)]);
+        assert_eq!(preset_width(124, &table), Some(200));
     }
 }

@@ -57,6 +57,7 @@ unsafe extern "system" {
     fn GetWindowThreadProcessId(window: Hwnd, process_id: *mut Dword) -> Dword;
     fn GetForegroundWindow() -> Hwnd;
     fn GetWindowRect(window: Hwnd, rect: *mut Rect) -> Bool;
+    fn GetClientRect(window: Hwnd, rect: *mut Rect) -> Bool;
     fn IsWindowVisible(window: Hwnd) -> Bool;
     fn IsIconic(window: Hwnd) -> Bool;
     fn GetCursorPos(point: *mut Point) -> Bool;
@@ -836,4 +837,21 @@ pub fn client_origin(handle: isize) -> Option<(i32, i32)> {
     let mut point = Point { x: 0, y: 0 };
     let ok = unsafe { ClientToScreen(window, &mut point) };
     (ok != 0).then_some((point.x, point.y))
+}
+
+/// Size of the window's client area, so a framed strip can be checked against
+/// the game picture before the reader grabs pixels outside it.
+pub fn client_size(handle: isize) -> Option<(i32, i32)> {
+    let window = handle as Hwnd;
+    if handle == 0 || unsafe { IsWindowVisible(window) } == 0 || unsafe { IsIconic(window) } != 0 {
+        return None;
+    }
+    let mut bounds = Rect {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    let ok = unsafe { GetClientRect(window, &mut bounds) };
+    (ok != 0).then_some((bounds.right - bounds.left, bounds.bottom - bounds.top))
 }

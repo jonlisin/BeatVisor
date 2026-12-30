@@ -7,8 +7,9 @@ use tauri::State;
 
 use crate::platform;
 use crate::state::AppState;
+use crate::store;
 
-use super::{capture, model, ocr, parse, AutoSnapshot, AutoState};
+use super::{capture, model, ocr, parse, preset_width, AutoSnapshot, AutoState};
 
 /// One preview read: the crop itself plus whatever OCR and the parser made of it.
 #[derive(Clone, Debug, Serialize)]
@@ -94,6 +95,7 @@ pub fn auto_set_enabled(
 pub fn auto_set_region(
     app: tauri::AppHandle,
     state: State<'_, Arc<AppState>>,
+    slot: u8,
     left: i32,
     top: i32,
     width: u32,
@@ -104,8 +106,13 @@ pub fn auto_set_region(
     }
     let target = followed_window(&state);
     let mut guard = state.auto.lock().map_err(|error| error.to_string())?;
-    let profile = guard.ensure_profile();
-    let id = profile.id.clone();
+    guard.ensure_profiles();
+    let id = guard
+        .active_regions()
+        .iter()
+        .find(|profile| profile.slot == slot)
+        .map(|profile| profile.id.clone())
+        .ok_or_else(|| "该区域槽位不可用".to_string())?;
     if let Some(entry) = guard.config.profiles.iter_mut().find(|entry| entry.id == id) {
         entry.left = left;
         entry.top = top;
@@ -119,16 +126,33 @@ pub fn auto_set_region(
 }
 
 #[tauri::command]
-pub fn auto_preview(state: State<'_, Arc<AppState>>) -> Result<PreviewResult, String> {
+pub fn auto_preview(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<AppState>>,
+    slot: u8,
+) -> Result<PreviewResult, String> {
     ocr::ensure_com();
     let target = followed_window(&state);
     let profile = {
-        let guard = state.auto.lock().map_err(|error| error.to_string())?;
-        guard.active_region()
+        let mut guard = state.auto.lock().map_err(|error| error.to_string())?;
+        let regions = guard.ensure_profiles();
+        regions.into_iter().find(|profile| profile.slot == slot)
     }
-    .ok_or_else(|| "当前分辨率还没有识别区域，请先在面板中保存一次".to_string())?;
+    .ok_or_else(|| "该区域槽位不可用，请重新保存一次".to_string())?;
     let strip = AutoState::resolve(&profile, target)
         .ok_or_else(|| "游戏窗口已最小化或不可见，暂时无法定位识别区域".to_string())?;
+
+    // Fail early with a precise reason: a strip that hangs outside the game
+    // picture would otherwise be silently filled with desktop pixels.
+    if strip.relative {
+        if let Some((client_width, client_height)) = target.and_then(crate::platform::client_size) {
+            if profile.left + profile.width as i32 > client_width
+                || profile.top + profile.height as i32 > client_height
+            {
+                return Err("识别区域超出游戏窗口范围，请在游戏内重新框选左上角".to_string());
+            }
+        }
+    }
 
     let frame = capture::capture(strip.left, strip.top, strip.width, strip.height)?;
     let blank = frame.mean_luma() < 4.0;
@@ -165,6 +189,7 @@ pub fn auto_preview(state: State<'_, Arc<AppState>>) -> Result<PreviewResult, St
         });
     }
 
+    let presets = store::preset_summary(&app);
     match ocr::recognize(&frame, 3) {
         Ok(text) => {
             let bpm = parse::parse_bpm(&text);
@@ -173,7 +198,13 @@ pub fn auto_preview(state: State<'_, Arc<AppState>>) -> Result<PreviewResult, St
                 guard.runtime.last_text = text.clone();
                 if let Some(bpm) = bpm {
                     guard.runtime.bpm = Some(bpm);
-                    shade = Some(guard.config.engine.width_for(bpm));
+                    // Same precedence as the worker: presets first, curve as fallback.
+                    let (width, source) = match preset_width(bpm, &presets) {
+                        Some(width) => (width, "preset"),
+                        None => (guard.config.engine.width_for(bpm), "curve"),
+                    };
+                    shade = Some(width);
+                    guard.runtime.source = Some(source);
                 }
             }
             Ok(PreviewResult {

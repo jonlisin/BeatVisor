@@ -216,30 +216,45 @@ impl Engine {
     }
 }
 
-/// Where the BPM strip sits, keyed by the size of the virtual desktop so a
-/// resolution change does not silently OCR the wrong patch of screen.
+/// Where one BPM strip sits, keyed by the size of the virtual desktop so a
+/// resolution change does not silently OCR the wrong patch, plus the slot it
+/// occupies: the game prints the tempo in more than one place (song-select row,
+/// the countdown banner, the in-game corner), and each place needs its own frame.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RegionProfile {
     pub id: String,
     pub screen_width: u32,
     pub screen_height: u32,
+    /// 0 or 1: which of the two framed strips this is.
+    #[serde(default)]
+    pub slot: u8,
     pub left: i32,
     pub top: i32,
     pub width: u32,
     pub height: u32,
 }
 
+/// Framed strips per resolution. Two places are enough for the three spots the
+/// game uses, because the countdown banner and the song-select row share a region.
+pub const REGION_SLOTS: u8 = 2;
+
+/// Where a fresh slot starts: the corner of the game picture that usually holds
+/// the author / title / tempo line.
+pub const DEFAULT_SLOT: (i32, i32, u32, u32) = (110, 680, 240, 48);
+
 impl RegionProfile {
-    pub fn new(screen_width: u32, screen_height: u32) -> Self {
+    pub fn new(screen_width: u32, screen_height: u32, slot: u8) -> Self {
+        let (left, top, width, height) = DEFAULT_SLOT;
         Self {
-            id: format!("{screen_width}x{screen_height}"),
+            id: format!("{screen_width}x{screen_height}#{slot}"),
             screen_width,
             screen_height,
-            left: 0,
-            top: 0,
-            width: 240,
-            height: 48,
+            slot,
+            left,
+            top,
+            width,
+            height,
         }
     }
 }

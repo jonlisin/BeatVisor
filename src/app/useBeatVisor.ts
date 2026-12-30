@@ -14,7 +14,10 @@ import {
   detectSystemLanguage,
   sortPresets,
   clampPresetWidth,
+  clampPresetBpm,
   clampMaskWidth,
+  PRESET_BPM_MIN,
+  PRESET_BPM_MAX,
   shortcutsToBackend,
   SHORTCUT_BACKEND_IDS,
   SHORTCUT_LABELS,
@@ -352,17 +355,19 @@ export function useBeatVisor() {
   }, [syncSettingsState, save, broadcast]);
 
   // --- Preset editing ----------------------------------------------------------
-  const addOrUpdatePreset = useCallback((name: string, width: number, index: number | "new") => {
+  const addOrUpdatePreset = useCallback((bpm: number | null, width: number, index: number | "new") => {
     const current = settingsRef.current;
     const presets = current.presets.map((preset) => ({ ...preset }));
     const roundedWidth = clampPresetWidth(width);
+    const roundedBpm = bpm === null ? null : clampPresetBpm(bpm);
+    const name = roundedBpm === null ? "自定义" : `${roundedBpm} BPM`;
     if (index === "new") {
       if (presets.length >= 30) return;
-      presets.push({ name, width: roundedWidth, usageCount: 0, positionLocked: false });
+      presets.push({ bpm: roundedBpm, name, width: roundedWidth, usageCount: 0, positionLocked: false });
     } else {
       const existing = presets[index];
       if (!existing) return;
-      presets[index] = { ...existing, name, width: roundedWidth };
+      presets[index] = { ...existing, bpm: roundedBpm, name, width: roundedWidth };
     }
     syncSettingsState({ ...current, presets });
     save({ ...current, presets });
@@ -394,10 +399,16 @@ export function useBeatVisor() {
     setLocale(resolveLanguage(language));
   }, [syncSettingsState, save, broadcast]);
 
-  const updatePresetName = useCallback((index: number, name: string) => {
+  const updatePresetBpm = useCallback((index: number, bpmText: string) => {
     const current = settingsRef.current;
+    const parsed = Math.round(Number(bpmText));
+    const bpm = Number.isInteger(parsed) && parsed >= PRESET_BPM_MIN && parsed <= PRESET_BPM_MAX
+      ? parsed
+      : null;
     const presets = current.presets.map((preset, i) =>
-      i === index ? { ...preset, name: name.slice(0, 24) } : preset,
+      i === index
+        ? { ...preset, bpm, name: bpm === null ? preset.name : `${bpm} BPM` }
+        : preset,
     );
     syncSettingsState({ ...current, presets });
     save({ ...current, presets });
@@ -808,7 +819,7 @@ export function useBeatVisor() {
       applyAction,
       pickWindow,
       addOrUpdatePreset,
-      updatePresetName,
+      updatePresetBpm,
       updatePresetWidth,
       deletePreset,
       togglePresetLock,

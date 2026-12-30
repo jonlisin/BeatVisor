@@ -11,11 +11,34 @@ export type MiniToolbarPosition = {
 };
 
 export type WidthPreset = {
+  /** The tempo this width belongs to; presets are keyed by BPM, not by name. */
+  bpm: number | null;
   name: string;
   width: number;
   usageCount: number;
   positionLocked: boolean;
 };
+
+/** Tempo range a preset may name, matching the BPM panel. */
+export const PRESET_BPM_MIN = 60;
+export const PRESET_BPM_MAX = 220;
+
+/** The label shown wherever a preset appears: the BPM it names, or its old text. */
+export const presetLabel = (preset: WidthPreset): string =>
+  preset.bpm === null ? preset.name : `${preset.bpm} BPM`;
+
+/** Clamp a preset BPM to the supported range, rounded to a whole beat. */
+export const clampPresetBpm = (bpm: number): number =>
+  Math.round(Math.max(PRESET_BPM_MIN, Math.min(PRESET_BPM_MAX, Number(bpm) || PRESET_BPM_MIN)));
+
+/** Read the BPM out of a preset name written before presets were BPM-keyed. */
+export function bpmFromName(name: string): number | null {
+  for (const match of name.matchAll(/\d+/g)) {
+    const value = Number(match[0]);
+    if (value >= PRESET_BPM_MIN && value <= PRESET_BPM_MAX) return value;
+  }
+  return null;
+}
 
 export type PresetSortMode = "usage" | "manual" | "width-ascending" | "width-descending";
 
@@ -83,7 +106,7 @@ export const defaults: Settings = {
   position: 68.7,
   color: "#000000",
   image: null,
-  presets: [{ name: "默认", width: 200, usageCount: 0, positionLocked: false }],
+  presets: [{ bpm: 120, name: "120 BPM", width: 200, usageCount: 0, positionLocked: false }],
   presetSort: "width-descending",
   miniToolbarPosition: null,
   solidColor: false,
@@ -178,8 +201,16 @@ export function normalizePresets(value: unknown): WidthPreset[] {
     const preset = item as Partial<WidthPreset>;
     const width = Number(preset.width);
     if (!Number.isFinite(width)) return [];
+    const name = typeof preset.name === "string" ? preset.name.slice(0, 24) : "自定义";
+    // Older files named presets freely; the digits in those names are the only
+    // trace of a tempo, and a preset without one simply never wins at auto time.
+    const stored = Number(preset.bpm);
+    const bpm = Number.isInteger(stored) && stored >= PRESET_BPM_MIN && stored <= PRESET_BPM_MAX
+      ? stored
+      : bpmFromName(name);
     return [{
-      name: typeof preset.name === "string" ? preset.name.slice(0, 24) : "自定义",
+      bpm,
+      name: bpm === null ? name : `${bpm} BPM`,
       width: clampMaskWidth(width),
       usageCount: Math.max(0, Math.floor(Number(preset.usageCount) || 0)),
       positionLocked: preset.positionLocked === true,

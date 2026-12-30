@@ -36,21 +36,23 @@ type Props = {
 
 export function AutoBpmPanel({ currentWidth, onStatus }: Props) {
   const [snapshot, setSnapshot] = useState<AutoSnapshot | null>(null);
-  const [draft, setDraft] = useState({ left: 0, top: 0, width: 240, height: 48 });
+  const [slot, setSlot] = useState(0);
+  const [draft, setDraft] = useState({ left: 110, top: 680, width: 240, height: 48 });
   const [preview, setPreview] = useState<PreviewResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [anchorBpm, setAnchorBpm] = useState("");
   const [anchorWidth, setAnchorWidth] = useState("");
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  const adopt = useCallback((next: AutoSnapshot) => {
+  const adopt = useCallback((next: AutoSnapshot, activeSlot: number) => {
     setSnapshot(next);
-    if (next.region) {
+    const profile = next.regions.find((region) => region.slot === activeSlot);
+    if (profile) {
       setDraft({
-        left: next.region.left,
-        top: next.region.top,
-        width: next.region.width,
-        height: next.region.height,
+        left: profile.left,
+        top: profile.top,
+        width: profile.width,
+        height: profile.height,
       });
     }
   }, []);
@@ -58,11 +60,11 @@ export function AutoBpmPanel({ currentWidth, onStatus }: Props) {
   const reload = useCallback(async () => {
     if (!isTauri) return;
     try {
-      adopt(await invokeTauri<AutoSnapshot>(commands.autoSnapshot));
+      adopt(await invokeTauri<AutoSnapshot>(commands.autoSnapshot), slot);
     } catch (error) {
       onStatus(t("读取 BPM 设置失败：{msg}", { msg: String(error) }));
     }
-  }, [adopt, onStatus]);
+  }, [adopt, onStatus, slot]);
 
   useEffect(() => {
     void reload();
@@ -90,14 +92,14 @@ export function AutoBpmPanel({ currentWidth, onStatus }: Props) {
   const toggle = useCallback(async (enabled: boolean) => {
     setBusy(true);
     try {
-      adopt(await invokeTauri<AutoSnapshot>(commands.autoSetEnabled, { enabled }));
+      adopt(await invokeTauri<AutoSnapshot>(commands.autoSetEnabled, { enabled }), slot);
       onStatus(enabled ? t("已开启 BPM 自动挡屏") : t("已关闭 BPM 自动挡屏"));
     } catch (error) {
       onStatus(t("切换 BPM 自动挡屏失败：{msg}", { msg: String(error) }));
     } finally {
       setBusy(false);
     }
-  }, [adopt, onStatus]);
+  }, [adopt, onStatus, slot]);
 
   const pickCorner = useCallback(async () => {
     try {
@@ -117,12 +119,13 @@ export function AutoBpmPanel({ currentWidth, onStatus }: Props) {
     setBusy(true);
     try {
       adopt(await invokeTauri<AutoSnapshot>(commands.autoSetRegion, {
+        slot,
         left: Math.round(draft.left),
         top: Math.round(draft.top),
         width: Math.round(draft.width),
         height: Math.round(draft.height),
-      }));
-      const result = await invokeTauri<PreviewResult>(commands.autoPreview);
+      }), slot);
+      const result = await invokeTauri<PreviewResult>(commands.autoPreview, { slot });
       setPreview(result);
       if (result.bpm) {
         onStatus(t("识别到 BPM {bpm}，对应宽度 {width} px", { bpm: result.bpm, width: result.shade ?? currentWidth }));
@@ -134,7 +137,7 @@ export function AutoBpmPanel({ currentWidth, onStatus }: Props) {
     } finally {
       setBusy(false);
     }
-  }, [adopt, currentWidth, draft, onStatus]);
+  }, [adopt, currentWidth, draft, onStatus, slot]);
 
   const addAnchor = useCallback(async () => {
     const bpm = Number(anchorBpm);
@@ -144,50 +147,67 @@ export function AutoBpmPanel({ currentWidth, onStatus }: Props) {
       return;
     }
     try {
-      adopt(await invokeTauri<AutoSnapshot>(commands.autoAddAnchor, { bpm: Math.round(bpm), width: Math.round(width) }));
+      adopt(await invokeTauri<AutoSnapshot>(commands.autoAddAnchor, { bpm: Math.round(bpm), width: Math.round(width) }), slot);
       setAnchorBpm("");
       setAnchorWidth("");
       onStatus(t("已添加锚点：{bpm} BPM → {width} px", { bpm: Math.round(bpm), width: Math.round(width) }));
     } catch (error) {
       onStatus(t("添加锚点失败：{msg}", { msg: String(error) }));
     }
-  }, [adopt, anchorBpm, anchorWidth, currentWidth, onStatus]);
+  }, [adopt, anchorBpm, anchorWidth, currentWidth, onStatus, slot]);
 
   const removeAnchor = useCallback(async (bpm: number) => {
     try {
-      adopt(await invokeTauri<AutoSnapshot>(commands.autoRemoveAnchor, { bpm }));
+      adopt(await invokeTauri<AutoSnapshot>(commands.autoRemoveAnchor, { bpm }), slot);
     } catch (error) {
       onStatus(t("移除锚点失败：{msg}", { msg: String(error) }));
     }
-  }, [adopt, onStatus]);
+  }, [adopt, onStatus, slot]);
 
   const deleteSample = useCallback(async (index: number) => {
     try {
-      adopt(await invokeTauri<AutoSnapshot>(commands.autoDeleteSample, { index }));
+      adopt(await invokeTauri<AutoSnapshot>(commands.autoDeleteSample, { index }), slot);
     } catch (error) {
       onStatus(t("删除样本失败：{msg}", { msg: String(error) }));
     }
-  }, [adopt, onStatus]);
+  }, [adopt, onStatus, slot]);
 
   const resetLearning = useCallback(async () => {
     try {
-      adopt(await invokeTauri<AutoSnapshot>(commands.autoResetLearning));
+      adopt(await invokeTauri<AutoSnapshot>(commands.autoResetLearning), slot);
       onStatus(t("已清空学习样本，曲线回到默认值"));
     } catch (error) {
       onStatus(t("清空学习样本失败：{msg}", { msg: String(error) }));
     }
-  }, [adopt, onStatus]);
+  }, [adopt, onStatus, slot]);
 
-  const region = snapshot?.region;
+  const regions = snapshot?.regions ?? [];
+  const region = regions.find((entry) => entry.slot === slot);
   const lut = snapshot?.lut ?? [];
   const samples = snapshot?.samples ?? [];
   const anchors = snapshot?.anchors ?? [];
   const errorLine = preview?.error ?? snapshot?.lastError;
+  const source = snapshot?.source;
+
+  /** Show the drafted offsets of the other slot while keeping the edits on this one. */
+  const chooseSlot = (next: number) => {
+    setSlot(next);
+    setPreview(null);
+    const profile = regions.find((entry) => entry.slot === next);
+    if (profile) {
+      setDraft({
+        left: profile.left,
+        top: profile.top,
+        width: profile.width,
+        height: profile.height,
+      });
+    }
+  };
 
   return (
     <>
-      {/* ---- 1. Capture region and the live reading ---- */}
-      <GlassCard className="shrink-0 p-3">
+      {/* ---- 1. Capture regions and the live reading ---- */}
+      <GlassCard className="shrink-0 px-3 py-2.5">
         <div className="flex items-baseline gap-2">
           <span className="shell-eyebrow shrink-0 whitespace-nowrap font-bold uppercase tracking-[0.13em] text-[color:var(--accent)]">{t("按曲速自动")}</span>
           <h2 className="shrink-0 text-[13px] font-bold">{t("BPM 自动挡屏")}</h2>
@@ -200,14 +220,37 @@ export function AutoBpmPanel({ currentWidth, onStatus }: Props) {
           <div className="min-w-0 flex-1">
             <Switch
               label={t("启用 BPM 自动挡屏")}
-              description={t("读取游戏界面上的 BPM，自动调整挡板宽度")}
+              description={t("读取游戏界面上的 BPM，优先套用悬浮条的 BPM 预设")}
               checked={Boolean(snapshot?.enabled)}
               onChange={(checked) => { if (!busy) void toggle(checked); }}
             />
           </div>
         </div>
 
-        <div className="mt-2 grid grid-cols-4 gap-1.5">
+        <div className="mt-1.5 flex items-center gap-1.5">
+          {[0, 1].map((index) => (
+            <button
+              key={index}
+              type="button"
+              onClick={() => chooseSlot(index)}
+              className={`${CHIP} shrink-0 px-2 py-[3px] ${
+                slot === index
+                  ? "bg-[#7867ff]/25 font-bold text-[color:var(--accent)]"
+                  : "bg-[color:var(--fill-1)] text-[color:var(--tx-2)]"
+              }`}
+              title={t("切换要编辑的识别区域")}
+            >
+              {t("区域 {n}", { n: index + 1 })}
+            </button>
+          ))}
+          <span className="min-w-0 flex-1 truncate text-[10px] text-[color:var(--tx-3)]">
+            {regions.length > 0
+              ? t("每 0.4 秒依次读取 {n} 处", { n: regions.length })
+              : t("尚未保存识别区域")}
+          </span>
+        </div>
+
+        <div className="mt-1.5 grid grid-cols-4 gap-1.5">
           {([
             ["左", "left"],
             ["上", "top"],
@@ -230,7 +273,7 @@ export function AutoBpmPanel({ currentWidth, onStatus }: Props) {
           ))}
         </div>
 
-        <div className="mt-1.5 flex items-center gap-2">
+        <div className="mt-1 flex items-center gap-2">
           <GlassButton size="sm" className="h-[26px] shrink-0 btn-label" onClick={() => void pickCorner()}>{t("取光标左上角")}</GlassButton>
           <GlassButton size="sm" className="h-[26px] shrink-0 btn-label" onClick={() => void saveAndPreview()} disabled={busy}>{t("保存并预览")}</GlassButton>
           <div className="min-w-0 flex-1">
@@ -239,7 +282,7 @@ export function AutoBpmPanel({ currentWidth, onStatus }: Props) {
             </p>
             <p className="truncate text-[10px] text-[color:var(--tx-3)]">
               {region
-                ? `${snapshot?.following ? t("游戏窗口内") : t("桌面坐标")} · ${region.width}×${region.height}`
+                ? `${snapshot?.following ? t("游戏窗口内") : t("桌面坐标")} · ${t("区域 {n}", { n: region.slot + 1 })} ${region.width}×${region.height}`
                 : t("尚未保存识别区域")}
             </p>
           </div>
@@ -251,23 +294,40 @@ export function AutoBpmPanel({ currentWidth, onStatus }: Props) {
             />
           )}
         </div>
-        {errorLine && <p className="mt-1 truncate text-[10px] leading-snug text-[color:var(--warn)]">{errorLine}</p>}
+        {errorLine && <p className="mt-0.5 truncate text-[10px] leading-snug text-[color:var(--warn)]">{errorLine}</p>}
       </GlassCard>
 
       {/* ---- 2. The curve, and the samples it learned from ---- */}
       <div className="mt-1.5 grid min-h-0 flex-1 grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] gap-2">
-        <GlassCard className="flex min-h-0 flex-col p-2.5">
+        <GlassCard className="flex min-h-0 flex-col p-2">
           <div className="flex items-baseline gap-2">
             <span className="shell-eyebrow shrink-0 whitespace-nowrap font-bold uppercase tracking-[0.13em] text-[color:var(--accent)]">{t("宽度映射")}</span>
             <h2 className="shrink-0 text-[13px] font-bold">{t("锚点与曲线")}</h2>
             <span className="ml-auto min-w-0 truncate text-[10px] tabular-nums text-[color:var(--tx-2)]">
               {snapshot?.bpm
-                ? `${snapshot.bpm} BPM → ${snapshot.width ?? currentWidth} px`
+                ? `${snapshot.bpm} BPM → ${snapshot.width ?? currentWidth} px ${source === "preset" ? t("· 预设") : source === "curve" ? t("· 曲线") : ""}`
                 : t("尚无读数")}
             </span>
           </div>
 
-          <div className="relative mt-1 h-[56px] shrink-0">
+          <div className="mt-0.5 flex h-[18px] shrink-0 flex-nowrap items-center gap-1 overflow-x-auto">
+            {anchors.map((anchor) => (
+              <button
+                key={anchor.bpm}
+                type="button"
+                onClick={() => void removeAnchor(anchor.bpm)}
+                className={`${CHIP} shrink-0 bg-[#f472b6]/15 text-[#f472b6]`}
+                title={t("点击移除该锚点")}
+              >
+                {anchor.bpm} → {anchor.width} ×
+              </button>
+            ))}
+            {anchors.length === 0 && (
+              <span className="shrink-0 text-[9px] leading-none text-[color:var(--tx-3)]">{t("暂无锚点，曲线按默认斜率")}</span>
+            )}
+          </div>
+
+          <div className="relative mt-1 min-h-[44px] flex-1">
             <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="h-full w-full rounded-lg bg-[color:var(--fill-1)]">
               <line x1="0" y1="50" x2="100" y2="50" stroke="currentColor" strokeWidth="0.3" vectorEffect="non-scaling-stroke" className="text-white/10" />
               {lut.length > 0 && (
@@ -309,30 +369,16 @@ export function AutoBpmPanel({ currentWidth, onStatus }: Props) {
             </label>
             <GlassButton size="sm" className="h-[26px] shrink-0 btn-label" onClick={() => void addAnchor()}>{t("添加")}</GlassButton>
           </div>
-
-          <div className="mt-1 flex h-[22px] shrink-0 flex-nowrap items-center gap-1 overflow-x-auto">
-            {anchors.map((anchor) => (
-              <button
-                key={anchor.bpm}
-                type="button"
-                onClick={() => void removeAnchor(anchor.bpm)}
-                className={`${CHIP} shrink-0 bg-[#f472b6]/15 text-[#f472b6]`}
-                title={t("点击移除该锚点")}
-              >
-                {anchor.bpm} → {anchor.width} ×
-              </button>
-            ))}
-          </div>
         </GlassCard>
 
-        <GlassCard className="flex min-h-0 flex-col p-2.5">
+        <GlassCard className="flex min-h-0 flex-col p-2">
           <div className="flex items-baseline gap-2">
             <span className="shell-eyebrow shrink-0 whitespace-nowrap font-bold uppercase tracking-[0.13em] text-[color:var(--accent)]">{t("学习")}</span>
             <h2 className="shrink-0 text-[13px] font-bold">{t("手动调节样本")}</h2>
             <span className="ml-auto shrink-0 text-[10px] tabular-nums text-[color:var(--tx-3)]">{t("{n} 条", { n: samples.length })}</span>
           </div>
 
-          <div className="mt-1.5 flex min-h-0 flex-1 flex-wrap content-start gap-1 overflow-y-auto">
+          <div className="mt-1 flex min-h-0 flex-1 flex-wrap content-start gap-1 overflow-y-auto">
             {samples.map((sample, index) => (
               <button
                 key={`${sample.bpm}-${sample.at}`}
@@ -351,7 +397,7 @@ export function AutoBpmPanel({ currentWidth, onStatus }: Props) {
             )}
           </div>
 
-          <div className="mt-1.5 flex shrink-0 items-center gap-1.5">
+          <div className="mt-1 flex shrink-0 items-center gap-1.5">
             <p className="min-w-0 flex-1 text-[10px] leading-snug text-[color:var(--tx-3)]">{t("样本按 30 天半衰期衰减；自动值不会被学习。")}</p>
             <GlassButton size="sm" className="h-[24px] shrink-0 btn-label" onClick={() => void resetLearning()}>{t("清空")}</GlassButton>
           </div>

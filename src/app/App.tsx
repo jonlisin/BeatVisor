@@ -684,7 +684,7 @@ export function App() {
           onOpenChange={actions.setPresetDialogOpen}
           presets={settings.presets}
           currentWidth={settings.width}
-          onSubmit={(name, width, index) => actions.addOrUpdatePreset(name, width, index)}
+          onSubmit={(bpm, width, index) => actions.addOrUpdatePreset(bpm, width, index)}
         />
       </Suspense>
     </main>
@@ -788,17 +788,25 @@ function PresetPanel({ b, onAdd }: { b: ReturnType<typeof useBeatVisor>; onAdd: 
         </GlassButton>
       )}
       <details className="rounded-xl p-0">
-        <summary className="hit-glass cursor-pointer rounded-lg px-2 py-1 text-[13px] text-[color:var(--tx-2)] hover:text-[color:var(--tx-hi)]">{t("编辑预设名称与宽度")}</summary>
+        <summary className="hit-glass cursor-pointer rounded-lg px-2 py-1 text-[13px] text-[color:var(--tx-2)] hover:text-[color:var(--tx-hi)]">{t("编辑预设 BPM 与宽度")}</summary>
         <div className="mt-2 flex flex-col gap-1.5">
           {settings.presets.map((preset, index) => (
             <div key={preset.name + index} className="flex items-center gap-1.5">
               <input
-                type="text"
-                maxLength={24}
-                value={preset.name}
-                onChange={(e) => actions.updatePresetName(index, e.target.value)}
-                className="h-8 min-w-0 flex-1 rounded-lg bg-[color:var(--fill-2)] px-2 text-[12px] text-[color:var(--tx-hi)] outline-none"
+                type="number"
+                aria-label={t("BPM 数值（60–220）")}
+                min={60}
+                max={220}
+                step={1}
+                inputMode="numeric"
+                value={preset.bpm ?? ""}
+                placeholder="BPM"
+                onChange={(e) => actions.updatePresetBpm(index, e.target.value)}
+                className="preset-width-input h-8 w-[62px] min-w-0 rounded-lg bg-[color:var(--fill-2)] px-1.5 text-[12px] text-[color:var(--tx-hi)] outline-none"
               />
+              <span className="min-w-0 flex-1 truncate text-[12px] text-[color:var(--tx-2)]">
+                {preset.bpm === null ? t("未绑定 BPM，不参与自动挡屏") : `${preset.name}`}
+              </span>
               <input
                 type="number"
                 min={20}
