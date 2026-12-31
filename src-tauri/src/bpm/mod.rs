@@ -31,6 +31,10 @@ pub const SAMPLE_DWELL: Duration = Duration::from_secs(10);
 /// reading at or below this many seconds is the end of the song rather than a
 /// hiccup in the middle of one.
 pub const FINISH_SECONDS: u32 = 2;
+/// How many reads of the song list have to agree before the width is armed there.
+/// The row animates while the room draws songs and loses a digit every so often,
+/// so one read is not trusted; waiting another tick costs 0.4 s.
+pub const CONFIRM_READS: u8 = 2;
 /// Ticks without a reading, once a tempo has been seen, before the playfield is
 /// worth a look. It is a delay, not a verdict: a blank song list means either a
 /// match starting or a room left.
@@ -127,6 +131,9 @@ pub struct AutoRuntime {
     pub scene: Scene,
     /// Seconds left on the song clock as last read, for the panel.
     pub clock: Option<u32>,
+    /// A tempo read in the song list that has not been believed yet, with how many
+    /// reads agree on it.
+    pub pending_read: Option<(u32, u8)>,
 }
 
 impl Default for AutoRuntime {
@@ -147,7 +154,34 @@ impl Default for AutoRuntime {
             misses: 0,
             scene: Scene::Unknown,
             clock: None,
+            pending_read: None,
         }
+    }
+}
+
+impl AutoRuntime {
+    /// Whether a tempo read in the song list is to be believed yet.
+    ///
+    /// The row animates while the room draws songs and loses a digit every so
+    /// often, so the same value has to come back twice before it is used. A value
+    /// already in force is believed at once, and blank ticks in between do not
+    /// reset the count: the room blanks the row for several ticks at a time.
+    pub fn believe(&mut self, bpm: u32) -> bool {
+        if self.bpm == Some(bpm) {
+            self.pending_read = None;
+            return true;
+        }
+        let hits = match self.pending_read {
+            Some((value, hits)) if value == bpm => hits + 1,
+            _ => 1,
+        };
+        if hits >= CONFIRM_READS {
+            self.pending_read = None;
+            self.bpm = Some(bpm);
+            return true;
+        }
+        self.pending_read = Some((bpm, hits));
+        false
     }
 }
 
@@ -343,9 +377,7 @@ impl AutoState {
     /// list: when the two disagree — a misread row, a song swapped at the last
     /// second — the width is recomputed from the banner and the caller applies it.
     pub fn confirm_start_with(&mut self, width: u32) -> Option<u32> {
-        if self.runtime.scene != Scene::Select
-            || self.overriding()
-            || self.runtime.armed.is_none()
+        if self.runtime.scene != Scene::Select || self.overriding() || self.runtime.armed.is_none()
         {
             return None;
         }
@@ -525,7 +557,13 @@ pub const PRESET_REACH: u32 = 10;
 pub fn label_bpm(label: &str) -> Option<u32> {
     let digits: String = label
         .chars()
-        .map(|character| if character.is_ascii_digit() { character } else { ' ' })
+        .map(|character| {
+            if character.is_ascii_digit() {
+                character
+            } else {
+                ' '
+            }
+        })
         .collect();
     digits
         .split_whitespace()
@@ -599,7 +637,8 @@ pub fn calibrate_once(
     match result {
         Ok(found) if !found.is_empty() => {
             let tempo = found.iter().find_map(|entry| entry.bpm);
-            let profiles: Vec<RegionProfile> = found.into_iter().map(|entry| entry.profile).collect();
+            let profiles: Vec<RegionProfile> =
+                found.into_iter().map(|entry| entry.profile).collect();
             guard.adopt_calibration(profiles);
             if let Some(bpm) = tempo {
                 guard.runtime.bpm = Some(bpm);
@@ -676,7 +715,11 @@ mod tests {
         assert_eq!(label_bpm("128bpm"), Some(128));
         // Older free-text names still carry the number.
         assert_eq!(label_bpm("慢歌 90"), Some(90));
-        assert_eq!(label_bpm("3000 像素"), None, "out-of-range numbers are ignored");
+        assert_eq!(
+            label_bpm("3000 像素"),
+            None,
+            "out-of-range numbers are ignored"
+        );
         assert_eq!(label_bpm("默认"), None);
     }
 
@@ -690,7 +733,11 @@ mod tests {
     fn a_near_preset_stands_in_but_a_distant_one_does_not() {
         let table = presets(&[(128, 190)]);
         assert_eq!(preset_width(132, &table), Some(190), "within reach");
-        assert_eq!(preset_width(150, &table), None, "outside reach falls back to the curve");
+        assert_eq!(
+            preset_width(150, &table),
+            None,
+            "outside reach falls back to the curve"
+        );
         assert_eq!(preset_width(120, &presets(&[])), None, "no presets at all");
     }
 
@@ -747,7 +794,11 @@ mod tests {
         assert_eq!(state.runtime.scene, Scene::Play);
         assert_eq!(state.runtime.applied_width, Some(210));
         assert_eq!(state.runtime.shade_width, Some(210));
-        assert_eq!(state.confirm_start(), None, "there is nothing left to release");
+        assert_eq!(
+            state.confirm_start(),
+            None,
+            "there is nothing left to release"
+        );
     }
 
     #[test]
@@ -793,7 +844,11 @@ mod tests {
         assert_eq!(state.runtime.scene, Scene::Select);
         assert_eq!(state.runtime.applied_width, None);
         assert_eq!(state.runtime.shade_width, Some(model::WIDTH_MIN));
-        assert_eq!(state.note_clock(0), None, "there is nothing left to retract");
+        assert_eq!(
+            state.note_clock(0),
+            None,
+            "there is nothing left to retract"
+        );
     }
 
     #[test]
@@ -802,7 +857,11 @@ mod tests {
         state.note_shade(model::WIDTH_MIN);
         let _ = state.decide(210);
         assert_eq!(state.note_clock(0), None);
-        assert_eq!(state.runtime.armed, Some(210), "the held width is still waiting");
+        assert_eq!(
+            state.runtime.armed,
+            Some(210),
+            "the held width is still waiting"
+        );
         assert_eq!(state.runtime.scene, Scene::Select);
     }
 
@@ -812,7 +871,51 @@ mod tests {
         state.note_shade(190);
         let _ = state.decide(190);
         state.note_manual(240);
-        assert_eq!(state.note_clock(0), None, "a hand-picked width is not overridden");
+        assert_eq!(
+            state.note_clock(0),
+            None,
+            "a hand-picked width is not overridden"
+        );
         assert_eq!(state.runtime.applied_width, None);
+    }
+
+    #[test]
+    fn a_song_list_tempo_is_believed_on_the_second_read() {
+        let mut runtime = AutoRuntime::default();
+        // "Lv.7 155 bpm" half-read as "7 1" would have armed 71 on its own, so the
+        // first read only records the value.
+        assert!(!runtime.believe(71));
+        assert!(
+            !runtime.believe(155),
+            "a different value starts the count again"
+        );
+        assert!(
+            runtime.believe(155),
+            "two reads of the same tempo are enough"
+        );
+        assert!(
+            runtime.believe(155),
+            "a value in force needs no second look"
+        );
+    }
+
+    #[test]
+    fn blank_ticks_do_not_reset_the_count() {
+        let mut runtime = AutoRuntime::default();
+        assert!(!runtime.believe(128));
+        // The room blanks the row for several ticks while it draws a new card, and
+        // `believe` is simply not called then.
+        assert!(runtime.believe(128), "the earlier read still counts");
+    }
+
+    #[test]
+    fn a_believed_tempo_replaces_the_one_in_force_after_two_reads() {
+        let mut runtime = AutoRuntime::default();
+        runtime.bpm = Some(136);
+        assert!(
+            !runtime.believe(120),
+            "a change of song is not taken at once"
+        );
+        assert!(runtime.believe(120));
     }
 }

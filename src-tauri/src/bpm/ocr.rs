@@ -90,7 +90,9 @@ fn engine() -> Result<OcrEngine, String> {
                 Err(last)
             })
             .map_err(|error| {
-                format!("系统 OCR 不可用（{error}）。请在 Windows 设置中安装任一语言的 OCR 识别包。")
+                format!(
+                    "系统 OCR 不可用（{error}）。请在 Windows 设置中安装任一语言的 OCR 识别包。"
+                )
             })?;
         *slot.borrow_mut() = Some(created.clone());
         Ok(created)
@@ -102,7 +104,9 @@ fn otsu(histogram: &[u32; 256], total: u32) -> u8 {
     if total == 0 {
         return 128;
     }
-    let sum: f64 = (0..256).map(|i| f64::from(i as u32) * f64::from(histogram[i])).sum();
+    let sum: f64 = (0..256)
+        .map(|i| f64::from(i as u32) * f64::from(histogram[i]))
+        .sum();
     let mut sum_background = 0.0f64;
     let mut weight_background = 0u32;
     let mut best_variance = 0.0f64;
@@ -177,6 +181,49 @@ pub fn recognize(frame: &Frame, scale: u32) -> Result<String, String> {
 }
 
 type Canvas = (Vec<u8>, usize, usize);
+
+/// What one sweep over the renderings of a strip found.
+pub struct TempoSweep {
+    /// Tempos the renderings agree on, most agreed first.
+    pub votes: Vec<(u32, usize)>,
+    /// Whether the engine saw any text at all. A strip with nothing on it — the
+    /// song list while the room redraws its cards — is not worth a second look.
+    pub text_seen: bool,
+}
+
+/// Every tempo the renderings of this strip agree on, most agreed first.
+///
+/// `recognize` hands back the first rendering that yields a tempo, and in the song
+/// list a fragment of the title can yield one by accident ("7 1" out of "Lv.7 155").
+/// Counting the renderings instead lets the majority decide, so one stray pass
+/// cannot move the shade. Only a labelled readout counts: see `parse_bpm_labelled`.
+pub fn tempo_votes(frame: &Frame, scale: u32) -> TempoSweep {
+    let scale = scale.clamp(1, 6);
+    let mut sweep = TempoSweep {
+        votes: Vec::new(),
+        text_seen: false,
+    };
+    let Some((luma, width, height)) = luma_of(frame) else {
+        return sweep;
+    };
+    for (canvas, canvas_width, canvas_height) in render(frame, &luma, width, height, scale) {
+        let Ok(text) = recognize_canvas(&canvas, canvas_width, canvas_height) else {
+            continue;
+        };
+        if !text.trim().is_empty() {
+            sweep.text_seen = true;
+        }
+        let Some(bpm) = super::parse::parse_bpm_labelled(&text) else {
+            continue;
+        };
+        match sweep.votes.iter_mut().find(|(value, _)| *value == bpm) {
+            Some(entry) => entry.1 += 1,
+            None => sweep.votes.push((bpm, 1)),
+        }
+    }
+    sweep.votes.sort_by(|left, right| right.1.cmp(&left.1));
+    sweep
+}
 
 /// Border the engine needs around the glyphs. Windows OCR silently returns no
 /// text at all when the characters touch the edge of the bitmap, which is exactly
@@ -359,7 +406,11 @@ fn render_grey(luma: &[u8], source_width: usize, source_height: usize, scale: u3
                 for dx in -1i32..=1 {
                     let ny = y as i32 + dy;
                     let nx = x as i32 + dx;
-                    if nx >= 0 && ny >= 0 && (nx as usize) < source_width && (ny as usize) < source_height {
+                    if nx >= 0
+                        && ny >= 0
+                        && (nx as usize) < source_width
+                        && (ny as usize) < source_height
+                    {
                         sum += u32::from(luma[ny as usize * source_width + nx as usize]);
                         count += 1;
                     }
@@ -481,7 +532,9 @@ fn lines_with(frame: &Frame, scale: u32, full_set: bool) -> Result<Vec<Line>, St
     let engine = engine()?;
     let divisor = fit as f32;
     let mut out: Vec<Line> = Vec::new();
-    for (canvas, canvas_width, canvas_height) in render_with(frame, &luma, width, height, fit, full_set) {
+    for (canvas, canvas_width, canvas_height) in
+        render_with(frame, &luma, width, height, fit, full_set)
+    {
         let result = match recognize_result(&engine, &canvas, canvas_width, canvas_height) {
             Ok(result) => result,
             Err(error) if out.is_empty() => return Err(error),
@@ -494,7 +547,10 @@ fn lines_with(frame: &Frame, scale: u32, full_set: bool) -> Result<Vec<Line>, St
             let Ok(line) = lines.GetAt(index) else {
                 continue;
             };
-            let text = line.Text().map(|value| value.to_string()).unwrap_or_default();
+            let text = line
+                .Text()
+                .map(|value| value.to_string())
+                .unwrap_or_default();
             if text.trim().is_empty() {
                 continue;
             }

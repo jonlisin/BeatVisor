@@ -19,8 +19,8 @@ use crate::state::AppState;
 use crate::store;
 
 use super::{
-    calibrate_once, capture, ocr, parse, preset_width, scan, Action, AutoState, Reading, Scene,
-    FINISH_SECONDS, MATCH_START_MISSES,
+    Action, AutoState, FINISH_SECONDS, MATCH_START_MISSES, Reading, Scene, StripRect,
+    calibrate_once, capture, ocr, parse, preset_width, scan,
 };
 
 const TICK: Duration = Duration::from_millis(400);
@@ -84,22 +84,19 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
                     continue;
                 };
                 resolved_any = true;
-                let key = (strip.left, strip.top, strip.width, strip.height);
+                let (left, top, width, height) = breathing_room(strip, target);
+                let key = (left, top, width, height);
                 if seen.contains(&key) {
                     continue;
                 }
                 seen.push(key);
-                let attempt = capture::capture(strip.left, strip.top, strip.width, strip.height)
-                    .and_then(|frame| {
-                        if frame.mean_luma() < 4.0 {
-                            Err(
-                                "截图全黑：游戏可能处于独占全屏，请改为窗口化或窗口化全屏"
-                                    .to_string(),
-                            )
-                        } else {
-                            read_tempo(&frame)
-                        }
-                    });
+                let attempt = capture::capture(left, top, width, height).and_then(|frame| {
+                    if frame.mean_luma() < 4.0 {
+                        Err("截图全黑：游戏可能处于独占全屏，请改为窗口化或窗口化全屏".to_string())
+                    } else {
+                        read_tempo(&frame)
+                    }
+                });
                 match attempt {
                     Ok(found) => {
                         read = Ok(found);
@@ -156,7 +153,9 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
                             // A tempo of its own, or a clock that is plainly still
                             // counting down: either one means the match has begun.
                             started = evidence.bpm.is_some()
-                                || evidence.clock.is_some_and(|seconds| seconds > FINISH_SECONDS);
+                                || evidence
+                                    .clock
+                                    .is_some_and(|seconds| seconds > FINISH_SECONDS);
                         }
                     }
                 }
@@ -184,6 +183,12 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
 
             match read {
                 Ok((bpm, text)) => {
+                    // The song list animates while the room draws songs, so a tempo
+                    // read there is only believed once a second read agrees with it.
+                    // In play the banner states it outright, so no waiting there.
+                    if guard.runtime.scene == Scene::Select && !guard.runtime.believe(bpm) {
+                        continue;
+                    }
                     guard.runtime.bpm = Some(bpm);
                     guard.runtime.last_text = text.clone();
                     guard.runtime.failures = 0;
@@ -199,11 +204,7 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
                         None => (guard.config.engine.width_for(bpm), "curve"),
                     };
                     guard.runtime.source = Some(source);
-                    guard.runtime.reading = Some(Reading {
-                        bpm,
-                        width,
-                        text,
-                    });
+                    guard.runtime.reading = Some(Reading { bpm, width, text });
                     if let Some(reading) = guard.runtime.reading.clone() {
                         if let Err(error) = app.emit("auto-bpm", &reading) {
                             eprintln!("Failed to publish the BPM reading: {error}");
@@ -281,7 +282,9 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
                                         }
                                     }
                                 }
-                                guard.confirm_start_with(width).map(|width| (width, bpm, source))
+                                guard
+                                    .confirm_start_with(width)
+                                    .map(|width| (width, bpm, source))
                             }
                             None => {
                                 let bpm = guard.runtime.bpm.unwrap_or(0);
@@ -314,10 +317,9 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
                         guard.runtime.last_error = Some(message.clone());
                         if last_error.as_deref() != Some(message.as_str()) {
                             last_error = Some(message.clone());
-                            if let Err(error) = app.emit(
-                                "auto-bpm-error",
-                                serde_json::json!({ "message": message }),
-                            ) {
+                            if let Err(error) = app
+                                .emit("auto-bpm-error", serde_json::json!({ "message": message }))
+                            {
                                 eprintln!("Failed to publish the read error: {error}");
                             }
                         }
@@ -371,12 +373,36 @@ fn width_for(bpm: u32, presets: &[(String, u32)], state: &AutoState) -> (u32, &'
 /// Read one strip: the whole line first, then a tight zoom on the number alone when
 /// the line is too small for the engine to keep its digits.
 fn read_tempo(frame: &capture::Frame) -> Result<(u32, String), String> {
-    let text = ocr::recognize(frame, 3)?;
-    if let Some(bpm) = parse::parse_bpm(&text) {
-        return Ok((bpm, text));
+    // The renderings are counted rather than trusted one by one: in the song list a
+    // single pass can lose digits and leave a fragment of the title standing in for
+    // the tempo. Two upscales are counted because each one misreads its own way: a
+    // digit 3× loses usually survives 5×, and the votes add up.
+    let mut sweep = ocr::tempo_votes(frame, 3);
+    if sweep.text_seen {
+        let finer = ocr::tempo_votes(frame, 5);
+        for (value, count) in finer.votes {
+            match sweep.votes.iter_mut().find(|(seen, _)| *seen == value) {
+                Some(entry) => entry.1 += count,
+                None => sweep.votes.push((value, count)),
+            }
+        }
+        sweep.votes.sort_by(|left, right| right.1.cmp(&left.1));
     }
-    if let Some(found) = zoom_on_number(frame) {
-        return Ok(found);
+    // A tie means the renderings split between two tempos, and neither is believed.
+    let agreed = match sweep.votes.as_slice() {
+        [best, second, ..] if best.1 == second.1 => None,
+        [best, ..] => Some(*best),
+        [] => None,
+    };
+    if let Some((bpm, count)) = agreed {
+        return Ok((bpm, format!("{bpm} bpm（{count} 种渲染一致）")));
+    }
+    // A blank strip — the song list while the room redraws its cards — has nothing
+    // to zoom into, and trying anyway would burn a second OCR sweep per tick.
+    if sweep.text_seen {
+        if let Some(found) = zoom_on_number(frame) {
+            return Ok(found);
+        }
     }
     Err("未在框选区域内找到 60–220 的 BPM 数字".to_string())
 }
@@ -391,34 +417,90 @@ fn zoom_on_number(frame: &capture::Frame) -> Option<(u32, String)> {
         let Ok(words) = ocr::words(frame, scale) else {
             continue;
         };
-        let Some(index) = words
+        // The digits sit immediately left of the unit; taking the nearest word by
+        // position rather than by order keeps a word the engine reordered from
+        // being read as the tempo.
+        let Some(label) = words
             .iter()
-            .position(|word| word.text.to_lowercase().contains("bpm"))
+            .find(|word| word.text.to_lowercase().contains("bpm"))
         else {
             continue;
         };
-        if index == 0 {
-            continue;
-        }
-        let number = &words[index - 1];
-        let pad = 4u32;
-        let x = (number.left - pad as i32).max(0) as u32;
-        let y = (number.top - pad as i32).max(0) as u32;
-        let width = (number.width + pad * 2).min(frame.width.saturating_sub(x));
-        let height = (number.height + pad * 2).min(frame.height.saturating_sub(y));
-        if width == 0 || height == 0 {
-            continue;
-        }
-        let Some(patch) = frame.crop(x, y, width, height) else {
+        let number = words
+            .iter()
+            .filter(|word| word.left + word.width as i32 <= label.left + 2)
+            .max_by_key(|word| word.left + word.width as i32);
+        let Some(number) = number else {
             continue;
         };
-        if let Ok(text) = ocr::recognize(&patch, 6) {
-            if let Some(bpm) = parse::parse_bpm(&text) {
-                return Some((bpm, format!("{bpm} bpm")));
+        // The word often parses as it stands; when it does not, three digits alone
+        // at a bigger upscale still usually do.
+        let base_left = number.left;
+        let base_right = number.left + number.width as i32 + 2;
+        let top = (number.top - 4).max(0);
+        let bottom = (number.top + number.height as i32 + 4).min(frame.height as i32);
+        for attempt in 0..2 {
+            // Second look: reach a little further left, because the leading digit is
+            // the one that goes missing when the glyph cluster is cut short.
+            let reach = if attempt == 0 { 4 } else { 8 };
+            let left = (base_left - reach).max(0);
+            let right = (base_right + 4).min(frame.width as i32);
+            if right <= left || bottom <= top {
+                break;
+            }
+            let Some(patch) = frame.crop(
+                left as u32,
+                top as u32,
+                (right - left) as u32,
+                (bottom - top) as u32,
+            ) else {
+                break;
+            };
+            let scale = if attempt == 0 { 6 } else { 4 };
+            if let Ok(text) = ocr::recognize(&patch, scale) {
+                if let Some(bpm) = parse::parse_bpm(&text) {
+                    return Some((bpm, format!("{bpm} bpm")));
+                }
             }
         }
     }
     None
+}
+
+/// The patch actually read: the stored box plus room around it.
+///
+/// The box was located on one particular song, and the song list writes its row
+/// from a fixed left edge: a two-digit level ("Lv.10") pushes the tempo a few
+/// pixels right, which used to shave the leading digit off the readout and turn
+/// 136 into "36" or "38". Reading a wider patch keeps the whole readout inside
+/// whatever the level, the marquee or a window drag does to it.
+fn breathing_room(strip: StripRect, target: Option<isize>) -> (i32, i32, u32, u32) {
+    let pad_x = ((strip.width as f32 * 0.4).round() as i32).max(10);
+    let pad_y = ((strip.height as f32 * 0.3).round() as i32).max(3);
+    let mut left = strip.left - pad_x;
+    let mut top = strip.top - pad_y;
+    let mut right = strip.left + strip.width as i32 + pad_x;
+    let mut bottom = strip.top + strip.height as i32 + pad_y;
+    // Never read outside the game picture: those pixels belong to another window.
+    if let Some(handle) = target {
+        if let (Some((origin_x, origin_y)), Some((width, height))) = (
+            crate::platform::client_origin(handle),
+            crate::platform::client_size(handle),
+        ) {
+            left = left.max(origin_x);
+            top = top.max(origin_y);
+            right = right.min(origin_x + width);
+            bottom = bottom.min(origin_y + height);
+        }
+    }
+    left = left.max(0);
+    top = top.max(0);
+    (
+        left,
+        top,
+        (right - left).max(1) as u32,
+        (bottom - top).max(1) as u32,
+    )
 }
 
 /// The locator, while the boxes are still a guess.
@@ -457,7 +539,9 @@ fn spawn_calibrator(app: AppHandle, state: Arc<AppState>) {
             match calibrate_once(&app, &state) {
                 Ok(count) => {
                     failures = 0;
-                    if let Err(error) = app.emit("auto-calibrated", serde_json::json!({ "boxes": count })) {
+                    if let Err(error) =
+                        app.emit("auto-calibrated", serde_json::json!({ "boxes": count }))
+                    {
                         eprintln!("Failed to announce the calibration: {error}");
                     }
                 }

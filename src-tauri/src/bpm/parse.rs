@@ -7,7 +7,9 @@
 fn normalize(text: &str) -> String {
     text.chars()
         .map(|character| match character {
-            '０'..='９' => char::from_u32(character as u32 - 0xFF10 + '0' as u32).unwrap_or(character),
+            '０'..='９' => {
+                char::from_u32(character as u32 - 0xFF10 + '0' as u32).unwrap_or(character)
+            }
             '：' => ':',
             '　' => ' ',
             _ => character,
@@ -103,7 +105,10 @@ fn fuzzy_numbers(text: &str) -> Vec<(u32, usize)> {
     let mut current = String::new();
     let mut start = 0usize;
     let mut real_digit = false;
-    let settle = |current: &mut String, start: usize, real_digit: &mut bool, found: &mut Vec<(u32, usize)>| {
+    let settle = |current: &mut String,
+                  start: usize,
+                  real_digit: &mut bool,
+                  found: &mut Vec<(u32, usize)>| {
         if current.len() >= 2 && *real_digit {
             if let Ok(value) = current.parse::<u32>() {
                 found.push((value, start));
@@ -224,50 +229,12 @@ pub fn parse_clock(raw: &str) -> Option<u32> {
 /// The plausible tempo in one OCR line, or `None`.
 pub fn parse_bpm(raw: &str) -> Option<u32> {
     let text = compact(&normalize(raw));
-    let upper = text.to_uppercase();
-    let candidates = numbers(&text);
-
-    // 1. A number whose run ends just before the "BPM" label ("132 BPM", "BPM:132"
-    //    via the reverse case below) wins over anything else on the line.
-    if let Some(label) = label_at(&upper) {
-        let before = candidates
-            .iter()
-            .filter(|(_, at)| *at < label && label - at <= 6)
-            .max_by_key(|(_, at)| *at);
-        if let Some((value, _)) = before {
-            if (BPM_MIN..=BPM_MAX).contains(value) {
-                return Some(*value);
-            }
-        }
-        // "BPM 132" / "BPM:132": the number starts within a few bytes after the label.
-        let after = candidates
-            .iter()
-            .filter(|(_, at)| *at >= label && *at - label <= 6)
-            .min_by_key(|(_, at)| *at);
-        if let Some((value, _)) = after {
-            if (BPM_MIN..=BPM_MAX).contains(value) {
-                return Some(*value);
-            }
-        }
-    }
-
-    // 3. The digits came back with a letter in them ("12E bpm"): repair them and
-    //    take the run sitting next to the label, within the game's range.
-    if let Some(label) = label_at(&upper) {
-        let near = fuzzy_numbers(&text)
-            .into_iter()
-            .filter(|(value, at)| {
-                (BPM_MIN..=BPM_MAX).contains(value)
-                    && ((*at < label && label - at <= 6) || (*at >= label && *at - label <= 6))
-            })
-            .max_by_key(|(_, at)| *at);
-        if let Some((value, _)) = near {
-            return Some(value);
-        }
+    if let Some(value) = labelled_tempo(&text) {
+        return Some(value);
     }
 
     // 2. No label on the line: only an unambiguous in-range number is accepted.
-    let mut in_range: Vec<u32> = candidates
+    let mut in_range: Vec<u32> = numbers(&text)
         .into_iter()
         .map(|(value, _)| value)
         .filter(|value| (BPM_MIN..=BPM_MAX).contains(value))
@@ -280,9 +247,58 @@ pub fn parse_bpm(raw: &str) -> Option<u32> {
     }
 }
 
+/// The tempo stated next to the "BPM" unit, or `None` when the line has no unit.
+///
+/// A strip that is known to show a labelled readout must not fall back to a bare
+/// number: half of "Lv.7 155 BPM" can survive as "7 1", and 71 is inside the
+/// game's tempo range, so a fragment would pass for a song's tempo.
+pub fn parse_bpm_labelled(raw: &str) -> Option<u32> {
+    labelled_tempo(&compact(&normalize(raw)))
+}
+
+/// The number the "BPM" label points at, repaired if a digit came back as a
+/// letter, and only inside the range the game actually uses.
+fn labelled_tempo(text: &str) -> Option<u32> {
+    let upper = text.to_uppercase();
+    let label = label_at(&upper)?;
+    let candidates = numbers(text);
+    // 1. A number whose run ends just before the "BPM" label ("132 BPM") wins over
+    //    anything else on the line.
+    let before = candidates
+        .iter()
+        .filter(|(_, at)| *at < label && label - at <= 6)
+        .max_by_key(|(_, at)| *at);
+    if let Some((value, _)) = before {
+        if (BPM_MIN..=BPM_MAX).contains(value) {
+            return Some(*value);
+        }
+    }
+    // "BPM 132" / "BPM:132": the number starts within a few bytes after the label.
+    let after = candidates
+        .iter()
+        .filter(|(_, at)| *at >= label && *at - label <= 6)
+        .min_by_key(|(_, at)| *at);
+    if let Some((value, _)) = after {
+        if (BPM_MIN..=BPM_MAX).contains(value) {
+            return Some(*value);
+        }
+    }
+
+    // 3. The digits came back with a letter in them ("12E bpm"): repair them and
+    //    take the run sitting next to the label, within the game's range.
+    let near = fuzzy_numbers(text)
+        .into_iter()
+        .filter(|(value, at)| {
+            (BPM_MIN..=BPM_MAX).contains(value)
+                && ((*at < label && label - at <= 6) || (*at >= label && *at - label <= 6))
+        })
+        .max_by_key(|(_, at)| *at);
+    near.map(|(value, _)| value)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{parse_bpm, parse_clock};
+    use super::{parse_bpm, parse_bpm_labelled, parse_clock};
 
     #[test]
     fn reads_the_label_in_either_order() {
@@ -318,6 +334,17 @@ mod tests {
     }
 
     #[test]
+    fn a_labelled_read_never_falls_back_to_a_bare_number() {
+        // Half of "Lv.7 155 bpm" surviving as "7 1" used to pass for 71, which is
+        // inside the tempo range and would have moved the shade.
+        assert_eq!(parse_bpm_labelled("7 1"), None);
+        assert_eq!(parse_bpm_labelled("、 ' 旧 136 bpm"), Some(136));
+        assert_eq!(parse_bpm_labelled("-v.7 155 bpm"), Some(155));
+        assert_eq!(parse_bpm_labelled("13E bpm"), Some(136));
+        assert_eq!(parse_bpm_labelled("Lv.8 136"), None);
+    }
+
+    #[test]
     fn reads_the_song_clock() {
         assert_eq!(parse_clock("05:31"), Some(331));
         assert_eq!(parse_clock("00:00"), Some(0));
@@ -334,7 +361,11 @@ mod tests {
         assert_eq!(parse_clock("O5:3I"), Some(331));
         assert_eq!(parse_clock("138 bpm"), None);
         assert_eq!(parse_clock("Lv.3"), None);
-        assert_eq!(parse_clock("19:00 房间剩余"), Some(1140), "the room timer is a clock too");
+        assert_eq!(
+            parse_clock("19:00 房间剩余"),
+            Some(1140),
+            "the room timer is a clock too"
+        );
         assert_eq!(parse_clock("88:88"), None, "impossible clock");
     }
 }
