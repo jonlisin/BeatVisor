@@ -520,7 +520,11 @@ export function App() {
           )}
 
           {b.activePage === "auto" && (
-            <AutoBpmPanel currentWidth={settings.width} onStatus={actions.setStatus} />
+            <AutoBpmPanel
+              currentWidth={settings.width}
+              bpmPresets={settings.presets.filter((preset) => preset.bpm !== null).length}
+              onStatus={actions.setStatus}
+            />
           )}
 
           {b.activePage === "shortcuts" && (

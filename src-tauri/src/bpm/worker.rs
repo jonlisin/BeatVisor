@@ -22,8 +22,8 @@ use crate::state::AppState;
 use crate::store;
 
 use super::{
-    Action, AutoState, FINISH_SECONDS, MATCH_START_MISSES, Reading, Scene, StripRect,
-    calibrate_once, capture, ocr, resolve_width, scan,
+    Action, AutoState, FINISH_SECONDS, MATCH_START_MISSES, PRESETS_NEEDED, Reading, Scene,
+    StripRect, bpm_preset_count, calibrate_once, capture, ocr, resolve_width, scan,
 };
 
 const TICK: Duration = Duration::from_millis(400);
@@ -140,6 +140,12 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
             // Slides read this every tick; it is one small JSON file and keeps the
             // preset list authoritative even after an import or a hand edit.
             let presets = store::preset_summary(&app);
+            // The reader only pays off with a dense tempo table: below that most
+            // songs would fall back to the curve, so the feature stays idle even if
+            // an older settings file still has it switched on.
+            if bpm_preset_count(&presets) < PRESETS_NEEDED {
+                continue;
+            }
 
             // A width held back in the song list waits for positive evidence. The
             // strips going blank is not evidence: leaving the room blanks them too.

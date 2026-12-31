@@ -33,10 +33,16 @@ const CHIP =
 
 type Props = {
   currentWidth: number;
+  /** How many presets name a tempo; the reader stays off below {@link PRESETS_NEEDED}. */
+  bpmPresets: number;
   onStatus: (text: string) => void;
 };
 
-export function AutoBpmPanel({ currentWidth, onStatus }: Props) {
+/// Below this many tempo presets the automatic width cannot be switched on: with a
+/// thin table most songs would fall back to the learned curve.
+const PRESETS_NEEDED = 10;
+
+export function AutoBpmPanel({ currentWidth, bpmPresets, onStatus }: Props) {
   const [snapshot, setSnapshot] = useState<AutoSnapshot | null>(null);
   const [slot, setSlot] = useState(0);
   const [preview, setPreview] = useState<PreviewResult | null>(null);
@@ -100,17 +106,32 @@ export function AutoBpmPanel({ currentWidth, onStatus }: Props) {
     if (preview && canvasRef.current) paintPreview(canvasRef.current, preview);
   }, [preview]);
 
+  /** Why the switch refuses to close, kept in one place so the toast and the line agree. */
+  const presetsHint = t("自定义预设数量设置越多，密度越高，自动挡屏越精准")
+    + t("（当前 {n}/{need} 个曲速预设）", { n: bpmPresets, need: PRESETS_NEEDED });
+  const tooFewPresets = bpmPresets < PRESETS_NEEDED;
+
   const toggle = useCallback(async (enabled: boolean) => {
+    // A table this thin would leave most songs to the curve, so switching on is
+    // refused here as well as in the backend — the reason is the same either way.
+    if (enabled && tooFewPresets) {
+      onStatus(presetsHint);
+      return;
+    }
     setBusy(true);
     try {
       adopt(await invokeTauri<AutoSnapshot>(commands.autoSetEnabled, { enabled }));
       onStatus(enabled ? t("已开启 BPM 自动挡屏") : t("已关闭 BPM 自动挡屏"));
     } catch (error) {
-      onStatus(t("切换 BPM 自动挡屏失败：{msg}", { msg: String(error) }));
+      onStatus(
+        String(error).includes("need-presets")
+          ? presetsHint
+          : t("切换 BPM 自动挡屏失败：{msg}", { msg: String(error) }),
+      );
     } finally {
       setBusy(false);
     }
-  }, [adopt, onStatus]);
+  }, [adopt, onStatus, tooFewPresets, presetsHint]);
 
   /** Scan the game picture once and adopt every tempo box it finds. */
   const calibrate = useCallback(async () => {
@@ -249,7 +270,13 @@ export function AutoBpmPanel({ currentWidth, onStatus }: Props) {
           <div className="min-w-0 flex-1">
             <Switch
               label={t("启用 BPM 自动挡屏")}
-              description={t("自动找到游戏中显示曲速的位置，宽度按预设 → 手动样本 → 就近曲速 → 学习曲线取值")}
+              // The line under the switch is the explanation either way, so a thin
+              // tempo table states its condition without growing the fixed-height page.
+              description={
+                tooFewPresets
+                  ? presetsHint
+                  : t("自动找到游戏中显示曲速的位置，宽度按预设 → 手动样本 → 就近曲速 → 学习曲线取值")
+              }
               checked={Boolean(snapshot?.enabled)}
               onChange={(checked) => { if (!busy) void toggle(checked); }}
             />

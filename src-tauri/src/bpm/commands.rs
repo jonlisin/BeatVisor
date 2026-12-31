@@ -82,9 +82,20 @@ pub fn auto_set_enabled(
     state: State<'_, Arc<AppState>>,
     enabled: bool,
 ) -> Result<AutoSnapshot, String> {
+    // Automatic width leans on the tempo table: too few presets and most songs fall
+    // back to the curve, so switching it on then is refused rather than silently
+    // giving worse widths than the player's own presets.
+    if enabled && super::bpm_preset_count(&crate::store::preset_summary(&app)) < super::PRESETS_NEEDED
+    {
+        return Err("need-presets".to_string());
+    }
     let target = followed_window(&state);
     let mut guard = state.auto.lock().map_err(|error| error.to_string())?;
     guard.config.enabled = enabled;
+    // Switching it on is the opt-in the next launch reads; switching it off keeps it.
+    if enabled {
+        guard.config.opt_in = true;
+    }
     guard.runtime.applied_width = None;
     guard.runtime.failures = 0;
     guard.runtime.pending = None;

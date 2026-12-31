@@ -58,6 +58,11 @@ pub struct AutoConfig {
     #[serde(default)]
     pub version: u32,
     pub enabled: bool,
+    /// Set the first time the player switches the reader on. Files written before
+    /// this flag existed read as false, so the reader starts switched off after the
+    /// update and waits to be opted into.
+    #[serde(default)]
+    pub opt_in: bool,
     pub profiles: Vec<RegionProfile>,
     pub active: Option<String>,
     pub engine: Engine,
@@ -68,6 +73,7 @@ impl Default for AutoConfig {
         Self {
             version: CONFIG_VERSION,
             enabled: false,
+            opt_in: false,
             profiles: Vec::new(),
             active: None,
             engine: Engine::default(),
@@ -225,6 +231,23 @@ impl AutoState {
             config.version = CONFIG_VERSION;
             config.profiles.clear();
             config.active = None;
+        }
+        // A file written before the tempo table rule — or one whose presets were
+        // later deleted — must not come up switched on: the reader would run with
+        // almost nothing to resolve against. Files from before the opt-in flag count
+        // as opted out, so the feature is off until the player switches it on.
+        let was_enabled = config.enabled;
+        if !config.opt_in || bpm_preset_count(&crate::store::preset_summary(app)) < PRESETS_NEEDED {
+            config.enabled = false;
+        }
+        // Written back at once, so the file states what the window shows instead of
+        // waiting for the next unrelated save.
+        if was_enabled && !config.enabled {
+            if let Ok(path) = config_file(app) {
+                if let Ok(contents) = serde_json::to_vec_pretty(&config) {
+                    let _ = fs::write(path, contents);
+                }
+            }
         }
         Self {
             config,
@@ -691,6 +714,20 @@ pub fn resolve_width(
     (engine.width_for(bpm), SOURCE_CURVE)
 }
 
+/// The number of presets that name a tempo. A table this thin leaves most songs
+/// to the learned curve, which is the estimate the presets exist to replace.
+pub fn bpm_preset_count(presets: &[(String, u32)]) -> usize {
+    presets
+        .iter()
+        .filter(|(label, _)| label_bpm(label).is_some())
+        .count()
+}
+
+/// Below this many tempo presets the automatic width stays off: with a handful of
+/// them the reader would mostly fall back to the curve, which is worse than what
+/// the player sets by hand.
+pub const PRESETS_NEEDED: usize = 10;
+
 /// The tempo a preset label names, e.g. "128 BPM" → 128.
 ///
 /// Presets are the player's own table, so the label is the only place their BPM
@@ -1112,5 +1149,20 @@ mod tests {
             "a change of song is not taken at once"
         );
         assert!(runtime.believe(120));
+    }
+
+    #[test]
+    fn only_tempo_presets_count_towards_the_gate() {
+        let mut presets: Vec<(String, u32)> = (0..9).map(|step| ((100 + step).to_string(), 200)).collect();
+        // A preset without a tempo in its name gives the reader nothing to match,
+        // so it must not make the table look denser than it is.
+        presets.push(("练习用".to_string(), 160));
+        presets.push(("ESC".to_string(), 20));
+        assert_eq!(bpm_preset_count(&presets), 9);
+        assert!(bpm_preset_count(&presets) < PRESETS_NEEDED);
+
+        presets.push(("128".to_string(), 201));
+        assert_eq!(bpm_preset_count(&presets), 10);
+        assert_eq!(PRESETS_NEEDED, 10);
     }
 }
