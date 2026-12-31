@@ -380,7 +380,12 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
                     let source = guard.runtime.source.unwrap_or("curve");
                     if let Err(error) = app.emit(
                         "auto-width",
-                        serde_json::json!({ "width": width, "bpm": bpm, "source": source }),
+                        serde_json::json!({
+                            "width": width,
+                            "bpm": bpm,
+                            "source": source,
+                            "retract": true
+                        }),
                     ) {
                         eprintln!("Failed to retract the shade: {error}");
                     }
@@ -405,7 +410,12 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
                     let source = guard.runtime.source.unwrap_or("curve");
                     if let Err(error) = app.emit(
                         "auto-width",
-                        serde_json::json!({ "width": width, "bpm": bpm, "source": source }),
+                        serde_json::json!({
+                            "width": width,
+                            "bpm": bpm,
+                            "source": source,
+                            "retract": true
+                        }),
                     ) {
                         eprintln!("Failed to retract the shade: {error}");
                     }

@@ -297,18 +297,47 @@ export function useBeatVisor() {
     autoFinish.current = setTimeout(settle, 260);
   }, [update]);
 
+  /**
+   * Put the shade back at its shortest when the song is over.
+   *
+   * Unlike a tempo width, this one is kept: the match has ended, and the player
+   * wants the next launch to start from the shortest width as well. It therefore
+   * goes through `update`, which records it as their own width and writes it to
+   * the settings file — the easing of a tempo width is cancelled first so no
+   * intermediate frame can land on top of it.
+   */
+  const retractShade = useCallback(() => {
+    if (autoAnimation.current !== null) {
+      cancelAnimationFrame(autoAnimation.current);
+      autoAnimation.current = null;
+    }
+    if (autoFinish.current !== null) {
+      clearTimeout(autoFinish.current);
+      autoFinish.current = null;
+    }
+    autoApplying.current = false;
+    update({ width: MASK_WIDTH_MIN });
+  }, [update]);
+
   // The reader owns the width only while it is on and the player has not just
-  // taken over by hand (the backend stops publishing during that window).
+  // taken over by hand (the backend stops publishing during that window). A
+  // retraction is the exception: the song is over, the shade belongs back at its
+  // shortest, and that is a width worth remembering for the next launch.
   useEffect(() => {
     if (!isTauri) return undefined;
     let stop: (() => void) | undefined;
-    void listenTauri<{ width: number }>(events.autoWidth, (payload) => {
-      if (Number.isFinite(payload?.width)) applyAutoWidth(payload.width);
+    void listenTauri<{ width: number; retract?: boolean }>(events.autoWidth, (payload) => {
+      if (!Number.isFinite(payload?.width)) return;
+      if (payload.retract) {
+        retractShade();
+        return;
+      }
+      applyAutoWidth(payload.width);
     }).then((unlisten) => {
       stop = unlisten;
     });
     return () => stop?.();
-  }, [applyAutoWidth]);
+  }, [applyAutoWidth, retractShade]);
 
   const showRulerTemporarily = useCallback(() => {
     if (!isTauri) return;
@@ -545,10 +574,7 @@ export function useBeatVisor() {
         void setOverlayVisible(!overlayVisibleRef.current);
         break;
       case "minimize-width":
-        // Pulling the shade back for a look at the whole screen is not the player
-        // choosing 20 px: it rides as a runtime width, so the file keeps the width
-        // they actually want and the next launch starts from that one.
-        applyAutoWidth(MASK_WIDTH_MIN);
+        update({ width: MASK_WIDTH_MIN });
         setStatus(t("挡板宽度已缩至最短：20 px"));
         break;
       case "increase-width":
@@ -586,7 +612,7 @@ export function useBeatVisor() {
       default:
         break;
     }
-  }, [update, setOverlayVisible, openPresetEditor, applyAutoWidth]);
+  }, [update, setOverlayVisible, openPresetEditor]);
 
   const setShortcut = useCallback((action: ShortcutAction, binding: string) => {
     const current = settingsRef.current;
