@@ -27,10 +27,15 @@ use model::{Engine, Reading, RegionProfile};
 pub const OVERRIDE_WINDOW: Duration = Duration::from_secs(8);
 /// A manual width has to stand this long before it counts as a preference.
 pub const SAMPLE_DWELL: Duration = Duration::from_secs(10);
-/// The song clock the game keeps in its song panel counts down to 00:00, so a
-/// reading at or below this many seconds is the end of the song rather than a
-/// hiccup in the middle of one.
-pub const FINISH_SECONDS: u32 = 2;
+/// The song clock the game keeps in its song panel counts down to 00:00, and that
+/// zero is the end of the song. Only the zero itself counts: reading 00:02 while
+/// two seconds are still to play is not the end, and pulling the shade back there
+/// takes those last seconds away.
+pub const FINISH_SECONDS: u32 = 0;
+/// How long a song has to have been running before any end-of-song reading is
+/// believed. The loading screen prints its own 00:00 before the first note, and a
+/// reader that trusted it would pull the shade back right after opening it.
+pub const PLAY_GRACE: Duration = Duration::from_secs(10);
 /// How many reads of the song list have to agree before the width is armed there.
 /// The row animates while the room draws songs and loses a digit every so often,
 /// so one read is not trusted; waiting another tick costs 0.4 s.
@@ -152,6 +157,9 @@ pub struct AutoRuntime {
     /// Song-clock reads in a row that found nothing, to notice the song ending
     /// without the clock saying so.
     pub clock_misses: u32,
+    /// When the play phase began, so a zero or a blank clock on the loading screen
+    /// is not mistaken for the end of a song that has only just started.
+    pub play_started: Option<Instant>,
     /// A tempo read in the song list that has not been believed yet, with how many
     /// reads agree on it.
     pub pending_read: Option<(u32, u8)>,
@@ -176,6 +184,7 @@ impl Default for AutoRuntime {
             scene: Scene::Unknown,
             clock: None,
             clock_misses: 0,
+            play_started: None,
             pending_read: None,
         }
     }
@@ -418,7 +427,15 @@ impl AutoState {
         self.runtime.misses = 0;
         self.runtime.clock_misses = 0;
         self.runtime.clock = None;
+        self.runtime.play_started = Some(Instant::now());
         armed
+    }
+
+    /// How long the play phase has been running; zero before it starts.
+    fn play_for(&self) -> Duration {
+        self.runtime
+            .play_started
+            .map_or(Duration::ZERO, |at| at.elapsed())
     }
 
     /// Release a held width once the playfield itself has printed a tempo.
@@ -456,7 +473,7 @@ impl AutoState {
     /// pressed `Esc`, the room was left, the result screen came up. The song list
     /// gets the shade back, and with it the strip reader.
     pub fn note_clock_miss(&mut self) -> Option<u32> {
-        if self.runtime.scene != Scene::Play {
+        if self.runtime.scene != Scene::Play || self.play_for() < PLAY_GRACE {
             return None;
         }
         self.runtime.clock_misses = self.runtime.clock_misses.saturating_add(1);
@@ -477,7 +494,9 @@ impl AutoState {
     pub fn note_clock(&mut self, seconds: u32) -> Option<u32> {
         self.runtime.clock = Some(seconds);
         self.runtime.clock_misses = 0;
-        if seconds > FINISH_SECONDS || self.overriding() {
+        // The loading screen counts down from its own zero before the first note:
+        // nothing it says in the first seconds of the match ends the song.
+        if seconds > FINISH_SECONDS || self.overriding() || self.play_for() < PLAY_GRACE {
             return None;
         }
         self.confirm_finish()
@@ -493,6 +512,7 @@ impl AutoState {
         self.runtime.shade_width = Some(model::WIDTH_MIN);
         self.runtime.misses = 0;
         self.runtime.clock_misses = 0;
+        self.runtime.play_started = None;
         Some(model::WIDTH_MIN)
     }
 
@@ -865,6 +885,12 @@ mod tests {
             .collect()
     }
 
+    /// Backdates the start of the match past the loading screen, the way a song a
+    /// few seconds old would be.
+    fn song_has_played(state: &mut AutoState) {
+        state.runtime.play_started = Some(Instant::now() - PLAY_GRACE - Duration::from_secs(1));
+    }
+
     #[test]
     fn a_preset_label_names_its_tempo() {
         assert_eq!(label_bpm("128 BPM"), Some(128));
@@ -1038,6 +1064,7 @@ mod tests {
         state.note_shade(model::WIDTH_MIN);
         let _ = state.decide(190);
         assert_eq!(state.confirm_start_with(190), Some(190));
+        song_has_played(&mut state);
         assert_eq!(state.note_clock(0), Some(model::WIDTH_MIN));
         assert_eq!(state.runtime.scene, Scene::Select);
         assert_eq!(state.runtime.applied_width, None);
@@ -1047,6 +1074,35 @@ mod tests {
             None,
             "there is nothing left to retract"
         );
+    }
+
+    #[test]
+    fn a_zero_on_the_loading_screen_does_not_end_the_song() {
+        let mut state = AutoState::default();
+        state.note_shade(model::WIDTH_MIN);
+        let _ = state.decide(190);
+        assert_eq!(state.confirm_start_with(190), Some(190));
+        // The loading screen prints its own 00:00 before the first note.
+        assert_eq!(state.note_clock(0), None, "the song has only just begun");
+        assert_eq!(state.runtime.scene, Scene::Play);
+        assert_eq!(state.runtime.shade_width, Some(190));
+    }
+
+    #[test]
+    fn the_last_seconds_of_a_song_are_not_its_end() {
+        let mut state = AutoState::default();
+        state.note_shade(model::WIDTH_MIN);
+        let _ = state.decide(190);
+        assert_eq!(state.confirm_start_with(190), Some(190));
+        song_has_played(&mut state);
+        for seconds in [3, 2, 1] {
+            assert_eq!(
+                state.note_clock(seconds),
+                None,
+                "{seconds} s still to play is not the end"
+            );
+        }
+        assert_eq!(state.note_clock(0), Some(model::WIDTH_MIN));
     }
 
     #[test]
@@ -1069,6 +1125,7 @@ mod tests {
         state.note_shade(model::WIDTH_MIN);
         let _ = state.decide(190);
         assert_eq!(state.confirm_start_with(190), Some(190));
+        song_has_played(&mut state);
         assert_eq!(state.note_clock(180), None);
         for _ in 1..CLOCK_GIVE_UP {
             assert_eq!(
