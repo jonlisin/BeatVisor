@@ -101,7 +101,7 @@ function PresetEditorApp() {
         setDraftWidth(preset.width);
       } else {
         setEditing(false);
-        setTarget(presets.length < 30 ? "new" : "0");
+        setTarget("new");
         // A new preset starts at the tempo the panel last read, so the common case
         // (adding the song you are playing) needs only the width.
         setBpmText("");
@@ -189,9 +189,8 @@ function PresetEditorApp() {
     if (!Number.isFinite(roundedWidth)) return;
 
     const presets = store.settings.presets.map((preset) => ({ ...preset }));
-    const name = `${bpm} BPM`;
+    const name = String(bpm);
     if (target === "new") {
-      if (presets.length >= 30) return;
       presets.push({ bpm, name, width: roundedWidth, usageCount: 0, positionLocked: false });
     } else {
       const existing = presets[Number(target)];
@@ -207,7 +206,7 @@ function PresetEditorApp() {
   if (!ready) return <div className="editor-root" />;
 
   const presets: WidthPreset[] = store.settings.presets;
-  const options = presets.length < 30 ? [<option key="new" value="new">{t("新增预设")}</option>] : [];
+  const options = [<option key="new" value="new">{t("新增预设")}</option>];
   presets.forEach((preset, index) => {
     options.push(
       <option key={index} value={String(index)}>{t("覆盖：{name}（{width} px）", { name: t(presetLabel(preset)), width: preset.width })}</option>,
@@ -262,7 +261,7 @@ function PresetEditorApp() {
               placeholder="128"
               className="h-11 rounded-full bg-[color:var(--fill-2)] px-4 text-sm text-[color:var(--tx-1)] outline-none placeholder:text-[color:var(--tx-3)] focus:bg-[color:var(--fill-3)]"
             />
-            <span className="px-1 text-xs text-[color:var(--tx-3)]">{t("名称按 BPM 自动生成，如 128 BPM")}</span>
+            <span className="px-1 text-xs text-[color:var(--tx-3)]">{t("名称按 BPM 自动生成，如 128")}</span>
           </label>
           <label className="flex flex-col gap-1.5">
             <span className="text-sm text-[color:var(--tx-2)]">{t("宽度（px）")}</span>

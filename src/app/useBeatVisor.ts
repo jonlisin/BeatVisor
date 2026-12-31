@@ -360,9 +360,8 @@ export function useBeatVisor() {
     const presets = current.presets.map((preset) => ({ ...preset }));
     const roundedWidth = clampPresetWidth(width);
     const roundedBpm = bpm === null ? null : clampPresetBpm(bpm);
-    const name = roundedBpm === null ? "自定义" : `${roundedBpm} BPM`;
+    const name = roundedBpm === null ? "自定义" : String(roundedBpm);
     if (index === "new") {
-      if (presets.length >= 30) return;
       presets.push({ bpm: roundedBpm, name, width: roundedWidth, usageCount: 0, positionLocked: false });
     } else {
       const existing = presets[index];
@@ -407,7 +406,7 @@ export function useBeatVisor() {
       : null;
     const presets = current.presets.map((preset, i) =>
       i === index
-        ? { ...preset, bpm, name: bpm === null ? preset.name : `${bpm} BPM` }
+        ? { ...preset, bpm, name: bpm === null ? preset.name : String(bpm) }
         : preset,
     );
     syncSettingsState({ ...current, presets });

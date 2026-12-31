@@ -33,7 +33,7 @@ export function PresetDialog({ open, onOpenChange, presets, currentWidth, onSubm
 
   useEffect(() => {
     if (open) {
-      setTarget(presets.length < 30 ? "new" : "0");
+      setTarget("new");
       setBpmText("");
       setWidthText(String(currentWidth));
       setDraftWidth(currentWidth);
@@ -58,7 +58,7 @@ export function PresetDialog({ open, onOpenChange, presets, currentWidth, onSubm
     onOpenChange(false);
   };
 
-  const options = presets.length < 30 ? [<option key="new" value="new">{t("新增预设")}</option>] : [];
+  const options = [<option key="new" value="new">{t("新增预设")}</option>];
   presets.forEach((preset, index) => {
     options.push(
       <option key={index} value={String(index)}>{t("覆盖：{name}（{width} px）", { name: presetLabel(preset), width: preset.width })}</option>,
@@ -99,7 +99,7 @@ export function PresetDialog({ open, onOpenChange, presets, currentWidth, onSubm
               onChange={(e) => setBpmText(e.target.value)}
               className={FIELD}
             />
-            <span className="px-1 text-[11px] text-[color:var(--tx-3)]">{t("名称按 BPM 自动生成，如 128 BPM")}</span>
+            <span className="px-1 text-[11px] text-[color:var(--tx-3)]">{t("名称按 BPM 自动生成，如 128")}</span>
           </label>
           <label className="flex flex-col gap-1.5">
             <span className="text-[12px] text-[color:var(--tx-2)]">{t("宽度（px）")}</span>

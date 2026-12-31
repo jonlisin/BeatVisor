@@ -23,9 +23,11 @@ export type WidthPreset = {
 export const PRESET_BPM_MIN = 60;
 export const PRESET_BPM_MAX = 220;
 
-/** The label shown wherever a preset appears: the BPM it names, or its old text. */
+/** The label shown wherever a preset appears: the tempo it names, or its old text.
+ * Tempo presets print the bare number — the chips on the toolbar are 68 px wide and
+ * the unit costs more room than it tells. */
 export const presetLabel = (preset: WidthPreset): string =>
-  preset.bpm === null ? preset.name : `${preset.bpm} BPM`;
+  preset.bpm === null ? preset.name : String(preset.bpm);
 
 /** Clamp a preset BPM to the supported range, rounded to a whole beat. */
 export const clampPresetBpm = (bpm: number): number =>
@@ -106,7 +108,7 @@ export const defaults: Settings = {
   position: 68.7,
   color: "#000000",
   image: null,
-  presets: [{ bpm: 120, name: "120 BPM", width: 200, usageCount: 0, positionLocked: false }],
+  presets: [{ bpm: 120, name: "120", width: 200, usageCount: 0, positionLocked: false }],
   presetSort: "width-descending",
   miniToolbarPosition: null,
   solidColor: false,
@@ -196,7 +198,7 @@ export function normalizePresets(value: unknown): WidthPreset[] {
   if (!Array.isArray(value)) {
     return defaults.presets.map((preset) => ({ ...preset }));
   }
-  return value.slice(0, 30).flatMap((item): WidthPreset[] => {
+  return value.flatMap((item): WidthPreset[] => {
     if (!item || typeof item !== "object") return [];
     const preset = item as Partial<WidthPreset>;
     const width = Number(preset.width);
@@ -210,7 +212,7 @@ export function normalizePresets(value: unknown): WidthPreset[] {
       : bpmFromName(name);
     return [{
       bpm,
-      name: bpm === null ? name : `${bpm} BPM`,
+      name: bpm === null ? name : String(bpm),
       width: clampMaskWidth(width),
       usageCount: Math.max(0, Math.floor(Number(preset.usageCount) || 0)),
       positionLocked: preset.positionLocked === true,
