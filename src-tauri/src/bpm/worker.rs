@@ -6,8 +6,11 @@
 // idle machine stays at effectively zero cost.
 //
 // The game prints the tempo in more than one place — the song-select row, the
-// countdown banner and the in-game corner — so each tick reads every framed slot
-// and takes the first that yields a number.
+// countdown banner and the in-game corner — so the reader is split by phase and
+// only one half runs at a time: the song-list strips while the room is up, the
+// song clock once the playfield has proven the match began. Each phase is entered
+// on its own evidence, so a stale row cannot move a shade mid-song and a stray
+// clock cannot end a song that never started.
 
 use std::sync::Arc;
 use std::thread;
@@ -64,49 +67,62 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
             }
 
             let target = state.target.lock().ok().and_then(|handle| *handle);
-            let (enabled, regions) = match state.auto.lock() {
-                Ok(guard) => (guard.config.enabled, guard.active_regions()),
+            let (enabled, regions, scene) = match state.auto.lock() {
+                Ok(guard) => (
+                    guard.config.enabled,
+                    guard.active_regions(),
+                    guard.runtime.scene,
+                ),
                 Err(_) => continue,
             };
             if !enabled || regions.is_empty() {
                 continue;
             }
 
+            // One reader per phase. The song-list strips are read while the room is
+            // up; once the playfield has proven the match began they are not looked
+            // at again until the song clock closes the song, so a half-drawn row or
+            // a stale frame cannot move the width of a match in progress.
+            let playing = scene == Scene::Play;
+
             let mut resolved_any = false;
             let mut read: Result<(u32, String), String> =
                 Err("游戏窗口已最小化或不可见，暂停读取".to_string());
             let mut seen: Vec<(i32, i32, u32, u32)> = Vec::new();
-            for profile in &regions {
-                // The framed strips live inside the game picture, so they are
-                // re-resolved every tick: moving the window must not leave the
-                // reader looking at the old desktop pixels.
-                let Some(strip) = AutoState::resolve(profile, target) else {
-                    continue;
-                };
-                resolved_any = true;
-                let (left, top, width, height) = breathing_room(strip, target);
-                let key = (left, top, width, height);
-                if seen.contains(&key) {
-                    continue;
-                }
-                seen.push(key);
-                let attempt = capture::capture(left, top, width, height).and_then(|frame| {
-                    if frame.mean_luma() < 4.0 {
-                        Err("截图全黑：游戏可能处于独占全屏，请改为窗口化或窗口化全屏".to_string())
-                    } else {
-                        read_tempo(&frame)
+            if !playing {
+                for profile in &regions {
+                    // The framed strips live inside the game picture, so they are
+                    // re-resolved every tick: moving the window must not leave the
+                    // reader looking at the old desktop pixels.
+                    let Some(strip) = AutoState::resolve(profile, target) else {
+                        continue;
+                    };
+                    resolved_any = true;
+                    let (left, top, width, height) = breathing_room(strip, target);
+                    let key = (left, top, width, height);
+                    if seen.contains(&key) {
+                        continue;
                     }
-                });
-                match attempt {
-                    Ok(found) => {
-                        read = Ok(found);
-                        break;
+                    seen.push(key);
+                    let attempt = capture::capture(left, top, width, height).and_then(|frame| {
+                        if frame.mean_luma() < 4.0 {
+                            Err("截图全黑：游戏可能处于独占全屏，请改为窗口化或窗口化全屏"
+                                .to_string())
+                        } else {
+                            read_tempo(&frame)
+                        }
+                    });
+                    match attempt {
+                        Ok(found) => {
+                            read = Ok(found);
+                            break;
+                        }
+                        Err(message) => read = Err(message),
                     }
-                    Err(message) => read = Err(message),
                 }
             }
 
-            if !resolved_any {
+            if !playing && !resolved_any {
                 let message = "游戏窗口已最小化或不可见，暂停读取".to_string();
                 if let Ok(mut guard) = state.auto.lock() {
                     if guard.runtime.last_error.as_deref() != Some(message.as_str()) {
@@ -133,7 +149,7 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
             // keeps carrying the tempo after that.
             let mut started = false;
             let mut banner_bpm: Option<u32> = None;
-            if read.is_err() {
+            if !playing && read.is_err() {
                 let probe_now = state
                     .auto
                     .lock()
@@ -161,18 +177,23 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
                 }
             }
 
-            // The end of a song is stated by the clock in the song panel, and only
-            // while a match is running: it counts down to 00:00 and the shade goes
-            // back to its shortest so the result screen is readable again.
+            // The other half of the phase gate: the play phase reads nothing but the
+            // song clock. It counts down to 00:00 and the shade goes back to its
+            // shortest, so the result screen and the song list are readable again;
+            // a clock that has been gone for a while ends the song the same way, for
+            // a match left early.
             let mut clock_now: Option<u32> = None;
-            let watching = state
-                .auto
-                .lock()
-                .map(|guard| guard.runtime.scene == Scene::Play)
-                .unwrap_or(false);
-            if watching && tick % CLOCK_EVERY == 0 {
-                if let Some(handle) = target {
-                    clock_now = scan::clock(handle).ok().flatten();
+            let mut clock_blank = false;
+            if playing && tick % CLOCK_EVERY == 0 {
+                match target.map(|handle| scan::clock(handle)) {
+                    Some(Ok(Some(seconds))) => clock_now = Some(seconds),
+                    // The box was captured but held no clock: the song panel is not
+                    // there any more.
+                    Some(Ok(None)) => clock_blank = true,
+                    // The window itself is unavailable — minimised, moved away. That
+                    // is not the song ending, so the run of misses is left alone.
+                    Some(Err(_)) => {}
+                    None => clock_blank = true,
                 }
             }
 
@@ -235,7 +256,7 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
                                 if held_before.is_some() {
                                     if let Err(error) = app.emit(
                                         "auto-armed",
-                                        serde_json::json!({ "armed": null, "scene": "play" }),
+                                        serde_json::json!({ "armed": null, "scene": "select" }),
                                     ) {
                                         eprintln!("Failed to publish the armed width: {error}");
                                     }
@@ -257,10 +278,13 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
                     }
                 }
                 Err(message) => {
-                    guard.runtime.failures = guard.runtime.failures.saturating_add(1);
-                    guard.note_miss();
+                    if !playing {
+                        guard.runtime.failures = guard.runtime.failures.saturating_add(1);
+                        guard.note_miss();
+                    }
                     // Only the playfield printing a tempo, or a clock that is still
                     // counting down, releases the held width.
+                    let mut entered = false;
                     let released = if started {
                         match banner_bpm {
                             // The banner states the tempo of its own accord, so it
@@ -282,6 +306,7 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
                                         }
                                     }
                                 }
+                                entered = guard.runtime.scene != Scene::Play;
                                 guard
                                     .confirm_start_with(width)
                                     .map(|width| (width, bpm, source))
@@ -289,6 +314,7 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
                             None => {
                                 let bpm = guard.runtime.bpm.unwrap_or(0);
                                 let source = guard.runtime.source.unwrap_or("curve");
+                                entered = guard.runtime.scene != Scene::Play;
                                 guard.confirm_start().map(|width| (width, bpm, source))
                             }
                         }
@@ -296,13 +322,17 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
                         None
                     };
                     if let Some((width, bpm, source)) = released {
-                        guard.runtime.clock = None;
                         if let Err(error) = app.emit(
                             "auto-width",
                             serde_json::json!({ "width": width, "bpm": bpm, "source": source }),
                         ) {
                             eprintln!("Failed to publish the held width: {error}");
                         }
+                    }
+                    // The phase change is announced even when the shade was already
+                    // carrying the width: the panel has to know the clock is being
+                    // watched from now on, and the strip reader shut off.
+                    if entered {
                         if let Err(error) = app.emit(
                             "auto-armed",
                             serde_json::json!({ "armed": null, "scene": "play", "clock": null }),
@@ -351,6 +381,26 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
                     serde_json::json!({ "armed": null, "scene": "play", "clock": seconds }),
                 ) {
                     eprintln!("Failed to publish the song clock: {error}");
+                }
+            } else if clock_blank {
+                // The clock has been gone long enough that the song is over without
+                // the game saying so: the shade goes back to its shortest and the
+                // song list, with its strip reader, takes over again.
+                if let Some(width) = guard.note_clock_miss() {
+                    let bpm = guard.runtime.bpm.unwrap_or(0);
+                    let source = guard.runtime.source.unwrap_or("curve");
+                    if let Err(error) = app.emit(
+                        "auto-width",
+                        serde_json::json!({ "width": width, "bpm": bpm, "source": source }),
+                    ) {
+                        eprintln!("Failed to retract the shade: {error}");
+                    }
+                    if let Err(error) = app.emit(
+                        "auto-armed",
+                        serde_json::json!({ "armed": null, "scene": "select", "clock": null }),
+                    ) {
+                        eprintln!("Failed to publish the scene: {error}");
+                    }
                 }
             }
 
