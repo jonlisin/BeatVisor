@@ -22,6 +22,7 @@ import {
   shortcutsToBackend,
   SHORTCUT_BACKEND_IDS,
   SHORTCUT_LABELS,
+  MASK_WIDTH_MIN,
   MASK_WIDTH_MAX,
   STORAGE_KEY,
 } from "@/shared/settings";
@@ -544,7 +545,10 @@ export function useBeatVisor() {
         void setOverlayVisible(!overlayVisibleRef.current);
         break;
       case "minimize-width":
-        update({ width: 20 });
+        // Pulling the shade back for a look at the whole screen is not the player
+        // choosing 20 px: it rides as a runtime width, so the file keeps the width
+        // they actually want and the next launch starts from that one.
+        applyAutoWidth(MASK_WIDTH_MIN);
         setStatus(t("挡板宽度已缩至最短：20 px"));
         break;
       case "increase-width":
@@ -582,7 +586,7 @@ export function useBeatVisor() {
       default:
         break;
     }
-  }, [update, setOverlayVisible, openPresetEditor]);
+  }, [update, setOverlayVisible, openPresetEditor, applyAutoWidth]);
 
   const setShortcut = useCallback((action: ShortcutAction, binding: string) => {
     const current = settingsRef.current;
