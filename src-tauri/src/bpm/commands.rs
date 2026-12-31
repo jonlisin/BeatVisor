@@ -10,7 +10,7 @@ use crate::state::AppState;
 use crate::store;
 
 use super::model::RegionProfile;
-use super::{capture, model, ocr, parse, preset_width, AutoSnapshot, AutoState};
+use super::{capture, model, ocr, parse, resolve_width, AutoSnapshot, AutoState};
 
 /// One preview read: the crop itself plus whatever OCR and the parser made of it.
 #[derive(Clone, Debug, Serialize)]
@@ -210,11 +210,10 @@ pub fn auto_preview(
                 guard.runtime.last_text = text.clone();
                 if let Some(bpm) = bpm {
                     guard.runtime.bpm = Some(bpm);
-                    // Same precedence as the worker: presets first, curve as fallback.
-                    let (width, source) = match preset_width(bpm, &presets) {
-                        Some(width) => (width, "preset"),
-                        None => (guard.config.engine.width_for(bpm), "curve"),
-                    };
+                    // Same precedence as the worker: the player's preset, their
+                    // hand-set width at this tempo, the nearest named tempo, then
+                    // the learned curve.
+                    let (width, source) = resolve_width(bpm, &presets, &guard.config.engine);
                     shade = Some(width);
                     guard.runtime.source = Some(source);
                 }

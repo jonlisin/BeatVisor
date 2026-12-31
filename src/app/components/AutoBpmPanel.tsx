@@ -214,6 +214,17 @@ export function AutoBpmPanel({ currentWidth, onStatus }: Props) {
   const anchors = snapshot?.anchors ?? [];
   const errorLine = preview?.error ?? snapshot?.lastError;
   const source = snapshot?.source;
+  // Where the applied width came from, in the order the width chain ranks them.
+  const sourceLabel =
+    source === "preset"
+      ? t("· 预设")
+      : source === "sample"
+        ? t("· 手动样本")
+        : source === "nearest"
+          ? t("· 就近曲速")
+          : source === "curve"
+            ? t("· 曲线")
+            : "";
   const calibrating = Boolean(snapshot?.calibrating);
   const needsCalibration = Boolean(snapshot?.needsCalibration);
 
@@ -238,7 +249,7 @@ export function AutoBpmPanel({ currentWidth, onStatus }: Props) {
           <div className="min-w-0 flex-1">
             <Switch
               label={t("启用 BPM 自动挡屏")}
-              description={t("自动找到游戏中显示曲速的位置，优先套用悬浮条的 BPM 预设")}
+              description={t("自动找到游戏中显示曲速的位置，宽度按预设 → 手动样本 → 就近曲速 → 学习曲线取值")}
               checked={Boolean(snapshot?.enabled)}
               onChange={(checked) => { if (!busy) void toggle(checked); }}
             />
@@ -317,7 +328,7 @@ export function AutoBpmPanel({ currentWidth, onStatus }: Props) {
             <h2 className="shrink-0 text-[13px] font-bold">{t("锚点与曲线")}</h2>
             <span className="ml-auto min-w-0 truncate text-[10px] tabular-nums text-[color:var(--tx-2)]">
               {snapshot?.bpm
-                ? `${snapshot.bpm} BPM → ${snapshot.width ?? currentWidth} px ${source === "preset" ? t("· 预设") : source === "curve" ? t("· 曲线") : ""}`
+                ? `${snapshot.bpm} BPM → ${snapshot.width ?? currentWidth} px ${sourceLabel}`
                 : t("尚无读数")}
             </span>
           </div>

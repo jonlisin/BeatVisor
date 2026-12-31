@@ -542,7 +542,8 @@ pub struct AutoSnapshot {
     pub screen_height: u32,
     pub bpm: Option<u32>,
     pub width: Option<u32>,
-    /// Where the applied width came from: a preset labelled with this BPM, or the curve.
+    /// Where the applied width came from: a preset at this tempo, the player's own
+    /// widths there, the nearest tempo they named, or the learned curve.
     pub source: Option<&'static str>,
     pub last_text: String,
     pub last_error: Option<String>,
@@ -606,6 +607,89 @@ impl AutoState {
 /// How far a preset is allowed to stand in for a tempo it does not name exactly.
 pub const PRESET_REACH: u32 = 10;
 
+/// Where a width came from, ranked by how much of the player's own intent it
+/// carries: their preset, their hand-set widths at this tempo, the nearest tempo
+/// they named, and last the model's curve.
+pub const SOURCE_PRESET: &str = "preset";
+pub const SOURCE_SAMPLE: &str = "sample";
+pub const SOURCE_NEAREST: &str = "nearest";
+pub const SOURCE_CURVE: &str = "curve";
+
+/// The average of the widths the player set by hand at exactly this tempo.
+pub fn sample_mean(engine: &model::Engine, bpm: u32) -> Option<u32> {
+    let mut sum = 0u64;
+    let mut count = 0u64;
+    for sample in engine.samples.iter().filter(|sample| sample.bpm == bpm) {
+        sum += u64::from(sample.width);
+        count += 1;
+    }
+    if count == 0 {
+        return None;
+    }
+    Some(model::clamp_width(sum as f64 / count as f64))
+}
+
+/// The nearest tempo the player has named, either as a preset or by hand, within
+/// [`PRESET_REACH`] of this song.
+///
+/// A tie goes to the slower song: what has to be cleared is the notes of a song
+/// around that tempo, and the slower song's width is the roomier of the two.
+fn nearby_width(bpm: u32, presets: &[(String, u32)], engine: &model::Engine) -> Option<u32> {
+    let mut best: Option<(u32, u32, u32)> = None;
+    let mut consider = |at: u32, width: u32| {
+        let distance = at.abs_diff(bpm);
+        if distance == 0 || distance > PRESET_REACH {
+            return;
+        }
+        let closer = match best {
+            None => true,
+            Some((best_distance, best_bpm, _)) => {
+                distance < best_distance || (distance == best_distance && at < best_bpm)
+            }
+        };
+        if closer {
+            best = Some((distance, at, width));
+        }
+    };
+    for (label, width) in presets {
+        if let Some(at) = label_bpm(label) {
+            consider(at, *width);
+        }
+    }
+    for sample in &engine.samples {
+        if let Some(width) = sample_mean(engine, sample.bpm) {
+            consider(sample.bpm, width);
+        }
+    }
+    best.map(|(_, _, width)| width)
+}
+
+/// Width for one tempo, and where it came from.
+///
+/// The player's own statements outrank the model's: an exact preset, then the
+/// widths they dialled in by hand at this tempo, then the nearest tempo they have
+/// named, and only then the learned curve. A preset clicked by hand is not part of
+/// this chain — it holds the width outright for the dwell window, before anything
+/// here is asked.
+pub fn resolve_width(
+    bpm: u32,
+    presets: &[(String, u32)],
+    engine: &model::Engine,
+) -> (u32, &'static str) {
+    for (label, width) in presets {
+        if label_bpm(label) == Some(bpm) {
+            return (model::clamp_width(f64::from(*width)), SOURCE_PRESET);
+        }
+    }
+    if let Some(width) = sample_mean(engine, bpm) {
+        return (width, SOURCE_SAMPLE);
+    }
+    if let Some(width) = nearby_width(bpm, presets, engine) {
+        return (width, SOURCE_NEAREST);
+    }
+    (engine.width_for(bpm), SOURCE_CURVE)
+}
+
 /// The tempo a preset label names, e.g. "128 BPM" → 128.
 ///
 /// Presets are the player's own table, so the label is the only place their BPM
@@ -625,28 +709,6 @@ pub fn label_bpm(label: &str) -> Option<u32> {
         .split_whitespace()
         .filter_map(|run| run.parse::<u32>().ok())
         .find(|bpm| (model::BPM_MIN..=model::BPM_MAX).contains(bpm))
-}
-
-/// Width from the player's BPM presets: an exact match wins, otherwise the closest
-/// preset within [`PRESET_REACH`]. `None` means the learned curve decides.
-pub fn preset_width(bpm: u32, presets: &[(String, u32)]) -> Option<u32> {
-    let mut best: Option<(u32, u32)> = None;
-    for (label, width) in presets {
-        let Some(preset_bpm) = label_bpm(label) else {
-            continue;
-        };
-        let distance = preset_bpm.abs_diff(bpm);
-        if distance > PRESET_REACH {
-            continue;
-        }
-        if best.is_none_or(|(best_distance, _)| distance < best_distance) {
-            best = Some((distance, *width));
-        }
-        if distance == 0 {
-            break;
-        }
-    }
-    best.map(|(_, width)| width)
 }
 
 /// Run the locator once and keep what it found.
@@ -782,25 +844,61 @@ mod tests {
     #[test]
     fn an_exact_preset_wins() {
         let table = presets(&[(90, 260), (128, 190), (160, 150)]);
-        assert_eq!(preset_width(128, &table), Some(190));
+        let engine = model::Engine::default();
+        assert_eq!(resolve_width(128, &table, &engine), (190, SOURCE_PRESET));
     }
 
     #[test]
-    fn a_near_preset_stands_in_but_a_distant_one_does_not() {
+    fn hand_set_widths_at_the_same_tempo_outrank_a_distant_preset() {
         let table = presets(&[(128, 190)]);
-        assert_eq!(preset_width(132, &table), Some(190), "within reach");
-        assert_eq!(
-            preset_width(150, &table),
-            None,
-            "outside reach falls back to the curve"
-        );
-        assert_eq!(preset_width(120, &presets(&[])), None, "no presets at all");
+        let mut engine = model::Engine::default();
+        // Two hand-set widths at 155, both accepted by the outlier guard.
+        assert!(engine.add_sample(155, 170));
+        assert!(engine.add_sample(155, 180));
+        assert_eq!(resolve_width(155, &table, &engine), (175, SOURCE_SAMPLE));
     }
 
     #[test]
-    fn the_closest_preset_wins_when_two_are_in_reach() {
+    fn a_preset_outranks_hand_set_widths_at_the_same_tempo() {
+        let table = presets(&[(155, 190)]);
+        let mut engine = model::Engine::default();
+        assert!(engine.add_sample(155, 175));
+        assert_eq!(resolve_width(155, &table, &engine), (190, SOURCE_PRESET));
+    }
+
+    #[test]
+    fn the_nearest_named_tempo_stands_in_but_a_distant_one_does_not() {
+        let table = presets(&[(128, 190)]);
+        let engine = model::Engine::default();
+        assert_eq!(resolve_width(132, &table, &engine), (190, SOURCE_NEAREST));
+        // Outside reach the model takes over.
+        let (width, source) = resolve_width(150, &table, &engine);
+        assert_eq!(source, SOURCE_CURVE);
+        assert_eq!(width, engine.width_for(150));
+        let (width, source) = resolve_width(120, &presets(&[]), &engine);
+        assert_eq!(source, SOURCE_CURVE);
+        assert_eq!(width, engine.width_for(120));
+    }
+
+    #[test]
+    fn the_closest_named_tempo_wins_when_two_are_in_reach() {
         let table = presets(&[(120, 220), (125, 200)]);
-        assert_eq!(preset_width(124, &table), Some(200));
+        let engine = model::Engine::default();
+        assert_eq!(resolve_width(124, &table, &engine), (200, SOURCE_NEAREST));
+    }
+
+    #[test]
+    fn a_tie_goes_to_the_slower_song() {
+        // 127 sits between 126 and 128: one BPM either way, so the slower song's
+        // width is the one used.
+        let table = presets(&[(126, 200), (128, 190)]);
+        let engine = model::Engine::default();
+        assert_eq!(resolve_width(127, &table, &engine), (200, SOURCE_NEAREST));
+        // The same rule for hand-set widths.
+        let mut engine = model::Engine::default();
+        assert!(engine.add_sample(126, 205));
+        assert!(engine.add_sample(128, 195));
+        assert_eq!(resolve_width(127, &presets(&[]), &engine), (205, SOURCE_NEAREST));
     }
 
     #[test]

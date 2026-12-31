@@ -23,7 +23,7 @@ use crate::store;
 
 use super::{
     Action, AutoState, FINISH_SECONDS, MATCH_START_MISSES, Reading, Scene, StripRect,
-    calibrate_once, capture, ocr, preset_width, scan,
+    calibrate_once, capture, ocr, resolve_width, scan,
 };
 
 const TICK: Duration = Duration::from_millis(400);
@@ -218,12 +218,10 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
                         last_error = None;
                         guard.runtime.last_error = None;
                     }
-                    // The player's own BPM presets outrank the learned curve: they are
-                    // an explicit choice, the curve only fills the gaps between them.
-                    let (width, source) = match preset_width(bpm, &presets) {
-                        Some(width) => (width, "preset"),
-                        None => (guard.config.engine.width_for(bpm), "curve"),
-                    };
+                    // The player's own statements outrank the model: their preset,
+                    // their hand-set width at this tempo, the nearest tempo they
+                    // named, and only then the learned curve.
+                    let (width, source) = resolve_width(bpm, &presets, &guard.config.engine);
                     guard.runtime.source = Some(source);
                     guard.runtime.reading = Some(Reading { bpm, width, text });
                     if let Some(reading) = guard.runtime.reading.clone() {
@@ -291,7 +289,8 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
                             // outranks the song-list read: recalculate the width from
                             // it and apply the result rather than the held value.
                             Some(bpm) => {
-                                let (width, source) = width_for(bpm, &presets, &guard);
+                                let (width, source) =
+                                    resolve_width(bpm, &presets, &guard.config.engine);
                                 guard.runtime.source = Some(source);
                                 if guard.runtime.bpm != Some(bpm) {
                                     guard.runtime.bpm = Some(bpm);
@@ -409,15 +408,6 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
             }
         }
     });
-}
-
-/// Width and provenance for one tempo: the player's own presets first, the learned
-/// curve for everything they have not named.
-fn width_for(bpm: u32, presets: &[(String, u32)], state: &AutoState) -> (u32, &'static str) {
-    match preset_width(bpm, presets) {
-        Some(width) => (width, "preset"),
-        None => (state.config.engine.width_for(bpm), "curve"),
-    }
 }
 
 /// Read one strip: the digits in front of the unit first, the whole line as a

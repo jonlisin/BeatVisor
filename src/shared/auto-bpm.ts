@@ -43,8 +43,12 @@ export type AutoSnapshot = {
   screenHeight: number;
   bpm: number | null;
   width: number | null;
-  /** Where the applied width came from: a BPM preset, or the learned curve. */
-  source: "preset" | "curve" | null;
+  /**
+   * Where the applied width came from, strongest first: a preset naming this
+   * tempo, the player's own widths at this tempo, the nearest tempo they named,
+   * or the learned curve.
+   */
+  source: "preset" | "sample" | "nearest" | "curve" | null;
   lastText: string;
   lastError: string | null;
   /** 60–220, index 0 is BPM 60. */
