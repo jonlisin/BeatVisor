@@ -237,10 +237,19 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
                         match guard.decide(width) {
                             Action::Apply(target) => {
                                 let previous = guard.runtime.applied_width;
-                                let should_apply = match previous {
+                                // The shade the window reports is the truth: if a width was
+                                // published but never reached the screen, the reader has to
+                                // publish it again instead of assuming it landed.
+                                let actual = guard.runtime.shade_width;
+                                let pending = match actual {
                                     None => true,
-                                    Some(last) => target.abs_diff(last) >= MIN_DELTA_PX,
+                                    Some(real) => target.abs_diff(real) >= MIN_DELTA_PX,
                                 };
+                                let should_apply = pending
+                                    || match previous {
+                                        None => true,
+                                        Some(last) => target.abs_diff(last) >= MIN_DELTA_PX,
+                                    };
                                 if should_apply {
                                     guard.runtime.applied_width = Some(target);
                                     guard.runtime.shade_width = Some(target);

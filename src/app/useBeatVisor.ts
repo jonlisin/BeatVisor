@@ -76,6 +76,13 @@ export function useBeatVisor() {
   // the BPM reader, not from the player, so they must not become training data.
   const autoApplying = useRef(false);
   const autoAnimation = useRef<number | null>(null);
+  // Easing frames stop arriving while the window is occluded by the game, so a
+  // timer writes the target width regardless of the animation frame.
+  const autoFinish = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The width the player last set themselves. While the reader owns the shade the
+  // settings file keeps this value, so an automatic width never becomes their own.
+  const userWidth = useRef(settings.width);
+  const autoOwnsWidth = useRef(false);
   const manualNoteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const targetWindowsInitialized = useRef(false);
   const transientSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -135,8 +142,14 @@ export function useBeatVisor() {
   }, []);
 
   const save = useCallback((value: Settings) => {
+    // While the reader holds the shade, the width on screen is its runtime value,
+    // not the player's choice: the file keeps the width they set themselves, so an
+    // automatic value never becomes a setting the next launch starts from.
+    const stored = autoOwnsWidth.current
+      ? { ...value, width: clampMaskWidth(userWidth.current) }
+      : value;
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(value));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
     } catch (error) {
       console.error(t("设置保存失败："), error);
     }
@@ -144,12 +157,12 @@ export function useBeatVisor() {
       // `languageResolved` lets the Rust side localise the tray menu even when the
       // user follows the system language and the stored value is just "system".
       invokeTauri(commands.saveSettings, {
-        settings: { ...value, languageResolved: resolveLanguage(value.language) },
+        settings: { ...stored, languageResolved: resolveLanguage(value.language) },
       }).catch((error: unknown) => {
         console.error(t("保存配置文件失败："), error);
       });
       invokeTauri(commands.setInteractionSettings, {
-        width: value.width,
+        width: stored.width,
         height: value.height,
         position: value.position,
         locked: value.locked,
@@ -169,6 +182,12 @@ export function useBeatVisor() {
     // A width the player set themselves is the only thing the BPM model learns
     // from. Debounced to the final value of a drag, and skipped while the reader
     // is the one moving the shade.
+    if (next.width !== undefined && !autoApplying.current) {
+      // This width is the player's own from now on, so it is the one persisted and
+      // the one the reader stops overriding.
+      userWidth.current = merged.width;
+      autoOwnsWidth.current = false;
+    }
     if (next.width !== undefined && !autoApplying.current && isTauri) {
       if (manualNoteTimer.current !== null) clearTimeout(manualNoteTimer.current);
       manualNoteTimer.current = setTimeout(() => {
@@ -213,25 +232,56 @@ export function useBeatVisor() {
   const applyAutoWidth = useCallback((target: number) => {
     const to = clampMaskWidth(target);
     const from = settingsRef.current.width;
-    if (autoAnimation.current !== null) cancelAnimationFrame(autoAnimation.current);
-    if (to === from) {
+    if (autoAnimation.current !== null) {
+      cancelAnimationFrame(autoAnimation.current);
+      autoAnimation.current = null;
+    }
+    if (autoFinish.current !== null) {
+      clearTimeout(autoFinish.current);
+      autoFinish.current = null;
+    }
+    autoOwnsWidth.current = true;
+    // The game runs in front of this window, so easing frames are throttled or
+    // stopped entirely once it covers us. The target is therefore written on a
+    // timer as well, and immediately when the window is already hidden: a width
+    // frozen half-way would otherwise stay there for the rest of the match.
+    const settle = () => {
+      if (autoAnimation.current !== null) {
+        cancelAnimationFrame(autoAnimation.current);
+        autoAnimation.current = null;
+      }
+      if (autoFinish.current !== null) {
+        clearTimeout(autoFinish.current);
+        autoFinish.current = null;
+      }
+      if (settingsRef.current.width !== to) update({ width: to }, false);
       autoApplying.current = false;
+      // Report where the shade really sits, so the reader can tell a width it
+      // already applied from one that never made it to the screen.
+      if (isTauri) {
+        void invokeTauri(commands.autoNoteShade, { width: to }).catch((error: unknown) =>
+          console.error(t("同步挡板宽度失败："), error),
+        );
+      }
+    };
+    autoApplying.current = true;
+    if (to === from || document.visibilityState === "hidden") {
+      settle();
       return;
     }
-    autoApplying.current = true;
     const started = performance.now();
     const step = () => {
       const progress = Math.min(1, (performance.now() - started) / 200);
       const eased = 1 - (1 - progress) ** 3;
-      update({ width: Math.round(from + (to - from) * eased) }, false);
       if (progress < 1) {
+        update({ width: Math.round(from + (to - from) * eased) }, false);
         autoAnimation.current = requestAnimationFrame(step);
       } else {
-        autoAnimation.current = null;
-        autoApplying.current = false;
+        settle();
       }
     };
     autoAnimation.current = requestAnimationFrame(step);
+    autoFinish.current = setTimeout(settle, 260);
   }, [update]);
 
   // The reader owns the width only while it is on and the player has not just
