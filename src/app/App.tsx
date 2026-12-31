@@ -42,7 +42,7 @@ const PresetDialog = lazy(() => import("./components/PresetDialog").then((m) => 
 const MAIN_TABS = [
   { value: "console", label: "控制台" },
   { value: "appearance", label: "挡板外观" },
-  { value: "auto", label: "BPM 自动" },
+  { value: "auto", label: "自动挡屏" },
   { value: "shortcuts", label: "快捷键" },
   { value: "settings", label: "设置" },
   { value: "about", label: "关于" },

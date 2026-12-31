@@ -42,9 +42,9 @@ pub const MATCH_START_MISSES: u32 = 3;
 /// Song-clock reads in a row that found nothing before the play phase gives up.
 /// The clock is printed all song long, so a run this long means the song is over
 /// or the player left it, not that one frame went unreadable. At one read every
-/// 0.8 s this is roughly 2.5 seconds — short enough to hand the shade back as soon
-/// as the match is left, long enough to ride out a blink of the readout.
-pub const CLOCK_GIVE_UP: u32 = 3;
+/// 0.8 s this is roughly four seconds — short enough to hand the shade back soon
+/// after the match is left, long enough to ride out a blink of the readout.
+pub const CLOCK_GIVE_UP: u32 = 5;
 /// Bumped when the meaning or the shape of a stored region changes. Version 2 stores
 /// the strip relative to the game's client area instead of the desktop; version 3
 /// keeps several slots; version 4 stores each slot as fractions of the client area,
