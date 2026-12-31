@@ -175,7 +175,7 @@ export function useBeatVisor() {
     syncShortcutsIfNeeded(value);
   }, [applyRoot, syncShortcutsIfNeeded]);
 
-  const update = useCallback((next: Partial<Settings>, persist = true) => {
+  const update = useCallback((next: Partial<Settings>, persist = true, force = false) => {
     if (next.language) setLocale(resolveLanguage(next.language));
     const merged: Settings = { ...settingsRef.current, ...next };
     syncSettingsState(merged);
@@ -209,7 +209,9 @@ export function useBeatVisor() {
       return;
     }
     const now = performance.now();
-    if (now - lastBroadcastAt.current < 120) return;
+    // A forced write is the last one of a sequence — the value the shade has to end
+    // on — so it skips the rate limit instead of being dropped by it.
+    if (!force && now - lastBroadcastAt.current < 120) return;
     lastBroadcastAt.current = now;
     broadcast(merged);
   }, [syncSettingsState, save, applyRoot, broadcast]);
@@ -254,7 +256,10 @@ export function useBeatVisor() {
         clearTimeout(autoFinish.current);
         autoFinish.current = null;
       }
-      if (settingsRef.current.width !== to) update({ width: to }, false);
+      // Sent even when the value already matches: the other windows read the width
+      // from these broadcasts, and a rate-limited frame may have been dropped, so
+      // the last value has to go out unconditionally.
+      update({ width: to }, false, true);
       autoApplying.current = false;
       // Report where the shade really sits, so the reader can tell a width it
       // already applied from one that never made it to the screen.
