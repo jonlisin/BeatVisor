@@ -189,7 +189,10 @@ export function AboutPanel({ version, notice, onStatus }: AboutPanelProps) {
           </div>
           <div className="mt-1.5">
             <InfoRow label={t("版本号")}>V{version}</InfoRow>
-            <InfoRow label={t("版本类型")}>{t("正式版")}</InfoRow>
+            {/* A version carrying a pre-release suffix (`3.0.0-beta1`) is not a stable
+                release, and saying otherwise on the About page misleads the player who
+                is asked to report bugs against it. */}
+            <InfoRow label={t("版本类型")}>{t(version.includes("-") ? "测试版" : "正式版")}</InfoRow>
             <InfoRow label={t("运行环境")}>Windows 10/11 x64</InfoRow>
           </div>
           {(() => {
