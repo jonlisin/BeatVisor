@@ -394,8 +394,9 @@ fn read_tempo(frame: &capture::Frame) -> Result<(u32, String), String> {
         [best, ..] => Some(*best),
         [] => None,
     };
-    if let Some((bpm, count)) = agreed {
-        return Ok((bpm, format!("{bpm} bpm（{count} 种渲染一致）")));
+    if let Some((bpm, _)) = agreed {
+        // The panel prints this line verbatim, so it stays the shape the game uses.
+        return Ok((bpm, format!("{bpm} bpm")));
     }
     // A blank strip — the song list while the room redraws its cards — has nothing
     // to zoom into, and trying anyway would burn a second OCR sweep per tick.
