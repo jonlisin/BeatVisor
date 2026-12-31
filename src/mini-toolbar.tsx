@@ -10,7 +10,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { GlassButton } from "@/components/liquid-glass";
 import { RangeSlider } from "@/components/liquid-glass/controls/RangeSlider";
 import { createSettingsStore } from "@/shared/settings-store";
-import { clampMaskWidth, MASK_WIDTH_MAX, MASK_WIDTH_MIN, sortPresets, type PresetSortMode, type Settings } from "@/shared/settings";
+import { clampMaskWidth, MASK_WIDTH_MAX, MASK_WIDTH_MIN, sortPresets, type PresetSortMode, type SettingsPush } from "@/shared/settings";
 import { installDesktopShell } from "@/shared/desktop-shell";
 import { commands, emitTauri, events, invokeTauri, isTauri, listenTauri } from "@/shared/tauri";
 import "./app.css";
@@ -112,6 +112,9 @@ function MiniToolbar() {
   // How many chips fit is read from the live row width rather than only from state, so a resize
   // that the observer has not reported yet can never leave one chip too many in the line.
   const rowWidth = presetsRef.current?.clientWidth || avail;
+  // What the shades are showing: the reader's width while it holds them, the
+  // player's own otherwise. `settings.width` stays the player's either way.
+  const shadeWidth = store.shadeWidth();
   const fit = Math.max(1, Math.min(MAX_PER_ROW, Math.floor((rowWidth + CHIP_GAP) / (CHIP + CHIP_GAP))));
   const total = settings.presets.length;
   const overflow = total > fit;
@@ -128,7 +131,8 @@ function MiniToolbar() {
   // ---- Width -----------------------------------------------------------------
   const onWidthChange = useCallback((next: number) => {
     settings.width = clampMaskWidth(next);
-    store.applyRoot();
+    // The player has taken the width back from the reader with this gesture.
+    store.setDisplayWidth(null);
     store.broadcast();
     if (isTauri) emitTauri(events.temporaryRuler).catch(() => undefined);
     if (persistTimer.current !== null) clearTimeout(persistTimer.current);
@@ -157,7 +161,7 @@ function MiniToolbar() {
       return;
     }
     settings.width = width;
-    store.applyRoot();
+    store.setDisplayWidth(null);
     commit();
   };
 
@@ -361,12 +365,18 @@ function MiniToolbar() {
     if (!isTauri) return;
     let disposed = false;
     let off: (() => void) | undefined;
-    void listenTauri<Settings>(events.settings, (payload) => {
+    void listenTauri<SettingsPush>(events.settings, (payload) => {
       // A width or height change means the shades were just nudged (arrow keys, slider,
-      // preset or edge drag), so the bar should be readable again.
-      const shadesAdjusted = payload.width !== settings.width || payload.height !== settings.height;
-      Object.assign(settings, payload);
-      store.applyRoot();
+      // preset or edge drag), so the bar should be readable again. A width the reader
+      // is holding comes beside the settings and is drawn, not adopted: this window's
+      // copy keeps the player's own width, so its next save can not write 20 px back.
+      const drawn = typeof payload.autoWidth === "number" ? payload.autoWidth : null;
+      const shadesAdjusted = (drawn ?? payload.width) !== store.shadeWidth()
+        || payload.height !== settings.height;
+      const pushed: Record<string, unknown> = { ...payload };
+      delete pushed.autoWidth;
+      Object.assign(settings, pushed);
+      store.setDisplayWidth(drawn);
       refresh();
       if (shadesAdjusted) wake();
     }).then((fn) => { if (disposed) fn(); else off = fn; });
@@ -458,7 +468,7 @@ function MiniToolbar() {
 
         <div className="mini-presets" ref={presetsRef}>
           {settings.presets.map((preset, index) => {
-            const active = preset.width === settings.width;
+            const active = preset.width === shadeWidth;
             return (
               <div
                 key={`${index}-${preset.name}-${preset.width}`}
@@ -565,12 +575,12 @@ function MiniToolbar() {
             min={MASK_WIDTH_MIN}
             max={MASK_WIDTH_MAX}
             step={1}
-            value={settings.width}
+            value={shadeWidth}
             onChange={onWidthChange}
             color="#8b7bff"
           />
         </div>
-        <span className="mini-value" aria-live="off">{settings.width} px</span>
+        <span className="mini-value" aria-live="off">{shadeWidth} px</span>
       </div>
 
       <div

@@ -2,7 +2,7 @@
 
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { createSettingsStore } from "./shared/settings-store";
-import { applySettingsToRoot, clampMaskWidth, type PickerHighlight } from "./shared/settings";
+import { applySettingsToRoot, clampMaskWidth, type PickerHighlight, type SettingsPush } from "./shared/settings";
 import { installDesktopShell } from "./shared/desktop-shell";
 import {
   invokeTauri,
@@ -145,8 +145,13 @@ for (const mask of document.querySelectorAll<HTMLElement>(".screen-overlay .shad
 
 // --- Cross-window event listeners --------------------------------------------
 if (isTauri) {
-  void listenTauri<typeof settings>(events.settings, (payload) => {
+  void listenTauri<SettingsPush>(events.settings, (payload) => {
     Object.assign(settings, payload);
+    // The reader's live width arrives beside the settings: the shade draws it, and
+    // because this window keeps it as the current width, an edge drag starts from
+    // where the shade really is instead of jumping back to the player's own width.
+    if (typeof payload.autoWidth === "number") settings.width = clampMaskWidth(payload.autoWidth);
+    delete (settings as { autoWidth?: number }).autoWidth;
     applySettingsToRoot(settings);
   });
 

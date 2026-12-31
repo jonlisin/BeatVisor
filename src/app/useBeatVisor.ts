@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   type Settings,
+  type SettingsPush,
   type TargetWindow,
   type PresetSortMode,
   type ShortcutAction,
@@ -110,7 +111,13 @@ export function useBeatVisor() {
 
   const broadcast = useCallback((value: Settings) => {
     if (!isTauri) return;
-    emitTauri(events.settings, value).catch((error: unknown) => {
+    // A width the reader is holding is a runtime state, not a preference. It rides
+    // along as `autoWidth` while `width` keeps the player's own value, so the other
+    // windows can draw the shade at the tempo width without ever saving it back.
+    const payload: SettingsPush = autoOwnsWidth.current
+      ? { ...value, width: clampMaskWidth(userWidth.current), autoWidth: value.width }
+      : value;
+    emitTauri(events.settings, payload).catch((error: unknown) => {
       console.error(t("同步设置失败："), error);
     });
   }, []);
@@ -778,8 +785,13 @@ export function useBeatVisor() {
       unlisten.push(await listenTauri<number>(events.trayPreset, (payload) => {
         applyPresetIndex(payload);
       }));
-      unlisten.push(await listenTauri<Settings>(events.settings, (payload) => {
-        syncSettingsState({ ...settingsRef.current, ...payload });
+      unlisten.push(await listenTauri<SettingsPush>(events.settings, (payload) => {
+        // The other windows push the player's own settings — that is how a change
+        // made in the toolbar reaches this window's file. A reader width is never
+        // part of it, so it is dropped rather than merged in.
+        const pushed: Record<string, unknown> = { ...payload };
+        delete pushed.autoWidth;
+        syncSettingsState({ ...settingsRef.current, ...pushed } as Settings);
         save(settingsRef.current);
       }));
     }

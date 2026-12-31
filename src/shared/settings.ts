@@ -55,6 +55,16 @@ export type CloseBehavior = "quit" | "tray";
 /** One accelerator per user action, e.g. `F3`, `Esc`, `Ctrl+N`. */
 export type ShortcutBindings = Record<ShortcutAction, string>;
 
+/**
+ * A settings push sent to the other windows.
+ *
+ * `width` is always the width the player chose. When the tempo reader is holding
+ * the shade, the width it is showing travels beside it in `autoWidth`: the windows
+ * draw that one, but never store it, so a width applied for one song can not come
+ * back as the player's own after the match.
+ */
+export type SettingsPush = Settings & { autoWidth?: number };
+
 export type Settings = {
   height: number;
   width: number;

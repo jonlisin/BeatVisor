@@ -19,18 +19,38 @@ export type SettingsStore = {
   save: () => void;
   broadcast: () => void;
   load: () => Promise<void>;
+  /** The width the shades are actually showing, which the reader may be holding. */
+  shadeWidth: () => number;
+  /**
+   * Draw a width the tempo reader is showing without adopting it: `settings.width`
+   * stays the player's own, so the next save can not write the reader's value back.
+   * Pass null to go back to the stored width.
+   */
+  setDisplayWidth: (width: number | null) => void;
 };
 
 export function createSettingsStore(): SettingsStore {
   const settings = readSettings();
   setLocale(resolveLanguage(settings.language));
+  // Null while nothing but the player decides the width; a number only while the
+  // reader is driving the shade.
+  let displayWidth: number | null = null;
 
   function applyRoot(): void {
     // The language lives in the same file as the theme, and every window keeps a copy
     // of it: re-reading it here is what makes a change made in the main window reach
     // the already-open mini toolbar and preset editor.
     setLocale(resolveLanguage(settings.language));
-    applySettingsToRoot(settings);
+    applySettingsToRoot(displayWidth === null ? settings : { ...settings, width: displayWidth });
+  }
+
+  function shadeWidth(): number {
+    return displayWidth ?? settings.width;
+  }
+
+  function setDisplayWidth(width: number | null): void {
+    displayWidth = width;
+    applyRoot();
   }
 
   function save(): void {
@@ -58,6 +78,9 @@ export function createSettingsStore(): SettingsStore {
   }
 
   async function load(): Promise<void> {
+    // The file always holds the player's own width, so a fresh read is the state to
+    // start from; whatever the reader was showing before this window opened is gone.
+    displayWidth = null;
     if (isTauri) {
       try {
         const saved = await invokeTauri<Settings | null>(commands.loadSettings);
@@ -81,5 +104,5 @@ export function createSettingsStore(): SettingsStore {
   }
 
   applyRoot();
-  return { settings, applyRoot, save, broadcast, load };
+  return { settings, applyRoot, save, broadcast, load, shadeWidth, setDisplayWidth };
 }
