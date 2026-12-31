@@ -27,6 +27,10 @@ use model::{Engine, Reading, RegionProfile};
 pub const OVERRIDE_WINDOW: Duration = Duration::from_secs(8);
 /// A manual width has to stand this long before it counts as a preference.
 pub const SAMPLE_DWELL: Duration = Duration::from_secs(10);
+/// The song clock the game keeps in its song panel counts down to 00:00, so a
+/// reading at or below this many seconds is the end of the song rather than a
+/// hiccup in the middle of one.
+pub const FINISH_SECONDS: u32 = 2;
 /// Ticks without a reading, once a tempo has been seen, before the playfield is
 /// worth a look. It is a delay, not a verdict: a blank song list means either a
 /// match starting or a room left.
@@ -121,6 +125,8 @@ pub struct AutoRuntime {
     pub misses: u32,
     /// The screen the reader thinks it is watching.
     pub scene: Scene,
+    /// Seconds left on the song clock as last read, for the panel.
+    pub clock: Option<u32>,
 }
 
 impl Default for AutoRuntime {
@@ -140,6 +146,7 @@ impl Default for AutoRuntime {
             armed: None,
             misses: 0,
             scene: Scene::Unknown,
+            clock: None,
         }
     }
 }
@@ -326,15 +333,55 @@ impl AutoState {
     /// so a tempo found there is proof the match has begun rather than that the
     /// player walked out of the room.
     pub fn confirm_start(&mut self) -> Option<u32> {
-        if self.runtime.scene != Scene::Select || self.overriding() {
+        let width = self.runtime.armed?;
+        self.confirm_start_with(width)
+    }
+
+    /// Release a held width for a tempo the playfield itself printed.
+    ///
+    /// The banner is the game's own statement of the tempo, so it outranks the song
+    /// list: when the two disagree — a misread row, a song swapped at the last
+    /// second — the width is recomputed from the banner and the caller applies it.
+    pub fn confirm_start_with(&mut self, width: u32) -> Option<u32> {
+        if self.runtime.scene != Scene::Select
+            || self.overriding()
+            || self.runtime.armed.is_none()
+        {
             return None;
         }
-        let width = self.runtime.armed.take()?;
+        self.runtime.armed = None;
         self.runtime.scene = Scene::Play;
         self.runtime.applied_width = Some(width);
         self.runtime.shade_width = Some(width);
         self.runtime.misses = 0;
         Some(width)
+    }
+
+    /// Note the song clock, and close the match when it reaches zero.
+    ///
+    /// While a song plays the panel clock counts down; when it reads 00:00 the song
+    /// is over and the shade goes back to its shortest, so the player gets the
+    /// result screen and the song list back. A clock seen mid-song only refreshes
+    /// what the panel displays: it is not a reason to move a shade the player has
+    /// pulled back by hand.
+    pub fn note_clock(&mut self, seconds: u32) -> Option<u32> {
+        self.runtime.clock = Some(seconds);
+        if seconds > FINISH_SECONDS || self.overriding() {
+            return None;
+        }
+        self.confirm_finish()
+    }
+
+    fn confirm_finish(&mut self) -> Option<u32> {
+        if self.runtime.scene != Scene::Play {
+            return None;
+        }
+        self.runtime.scene = Scene::Select;
+        self.runtime.armed = None;
+        self.runtime.applied_width = None;
+        self.runtime.shade_width = Some(model::WIDTH_MIN);
+        self.runtime.misses = 0;
+        Some(model::WIDTH_MIN)
     }
 
     /// Commit a manual width once it has stood long enough, and return whether a
@@ -424,6 +471,8 @@ pub struct AutoSnapshot {
     pub armed: Option<u32>,
     /// "select" while the reader waits for the match, "play" once it applies.
     pub scene: Scene,
+    /// Seconds left on the song clock as last read, for the panel.
+    pub clock: Option<u32>,
 }
 
 impl AutoState {
@@ -461,6 +510,7 @@ impl AutoState {
             shade_width: self.runtime.shade_width,
             armed: self.runtime.armed,
             scene: self.runtime.scene,
+            clock: self.runtime.clock,
         }
     }
 }
@@ -707,5 +757,62 @@ mod tests {
         let _ = state.decide(210);
         assert_eq!(state.runtime.scene, Scene::Play);
         assert_eq!(state.confirm_start(), None);
+    }
+
+    #[test]
+    fn the_banners_tempo_can_release_a_different_width() {
+        let mut state = AutoState::default();
+        state.note_shade(model::WIDTH_MIN);
+        let _ = state.decide(203);
+        // The banner prints 138 while the song list had been read as 126, so the
+        // width the banner implies is the one that gets applied.
+        assert_eq!(state.confirm_start_with(190), Some(190));
+        assert_eq!(state.runtime.applied_width, Some(190));
+        assert_eq!(state.runtime.armed, None);
+    }
+
+    #[test]
+    fn a_running_clock_only_refreshes_what_the_panel_shows() {
+        let mut state = AutoState::default();
+        state.note_shade(model::WIDTH_MIN);
+        let _ = state.decide(190);
+        assert_eq!(state.confirm_start_with(190), Some(190));
+        assert_eq!(state.note_clock(331), None);
+        assert_eq!(state.runtime.clock, Some(331));
+        assert_eq!(state.runtime.scene, Scene::Play, "the match is still on");
+        assert_eq!(state.runtime.applied_width, Some(190));
+    }
+
+    #[test]
+    fn the_clock_reaching_zero_retracts_the_shade() {
+        let mut state = AutoState::default();
+        state.note_shade(model::WIDTH_MIN);
+        let _ = state.decide(190);
+        assert_eq!(state.confirm_start_with(190), Some(190));
+        assert_eq!(state.note_clock(0), Some(model::WIDTH_MIN));
+        assert_eq!(state.runtime.scene, Scene::Select);
+        assert_eq!(state.runtime.applied_width, None);
+        assert_eq!(state.runtime.shade_width, Some(model::WIDTH_MIN));
+        assert_eq!(state.note_clock(0), None, "there is nothing left to retract");
+    }
+
+    #[test]
+    fn a_clock_in_the_song_list_retracts_nothing() {
+        let mut state = AutoState::default();
+        state.note_shade(model::WIDTH_MIN);
+        let _ = state.decide(210);
+        assert_eq!(state.note_clock(0), None);
+        assert_eq!(state.runtime.armed, Some(210), "the held width is still waiting");
+        assert_eq!(state.runtime.scene, Scene::Select);
+    }
+
+    #[test]
+    fn a_manual_width_outlives_the_end_of_the_song() {
+        let mut state = AutoState::default();
+        state.note_shade(190);
+        let _ = state.decide(190);
+        state.note_manual(240);
+        assert_eq!(state.note_clock(0), None, "a hand-picked width is not overridden");
+        assert_eq!(state.runtime.applied_width, None);
     }
 }

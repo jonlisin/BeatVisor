@@ -13,6 +13,7 @@ import {
   BPM_MAX,
   WIDTH_MIN,
   WIDTH_MAX,
+  clockText,
   curvePoints,
   paintPreview,
   samplePoint,
@@ -74,9 +75,21 @@ export function AutoBpmPanel({ currentWidth, onStatus }: Props) {
     void listenTauri<unknown>(events.autoCalibrated, () => {
       void reload();
     }).then((stop) => stops.push(stop));
-    void listenTauri<{ armed: number | null; scene: Scene }>(events.autoArmed, (payload) => {
-      setSnapshot((previous) => (previous ? { ...previous, armed: payload.armed, scene: payload.scene } : previous));
-    }).then((stop) => stops.push(stop));
+    void listenTauri<{ armed: number | null; scene: Scene; clock?: number | null }>(
+      events.autoArmed,
+      (payload) => {
+        setSnapshot((previous) =>
+          previous
+            ? {
+                ...previous,
+                armed: payload.armed,
+                scene: payload.scene,
+                ...(payload.clock === undefined ? {} : { clock: payload.clock }),
+              }
+            : previous,
+        );
+      },
+    ).then((stop) => stops.push(stop));
     return () => {
       stops.forEach((stop) => stop());
     };
@@ -278,9 +291,11 @@ export function AutoBpmPanel({ currentWidth, onStatus }: Props) {
             <p className="truncate text-[10px] text-[color:var(--tx-3)]">
               {snapshot?.armed != null && snapshot?.scene === "select"
                 ? t("预备 {width} px · 进入游戏后应用", { width: snapshot.armed })
-                : region
-                  ? t("跟随游戏窗口 · 位置 {n}", { n: region.slot + 1 })
-                  : t("尚未定位")}
+                : snapshot?.scene === "play" && snapshot?.clock != null
+                  ? t("曲目剩余 {clock} · 对局中", { clock: clockText(snapshot.clock) })
+                  : region
+                    ? t("跟随游戏窗口 · 位置 {n}", { n: region.slot + 1 })
+                    : t("尚未定位")}
             </p>
           </div>
           {preview && (

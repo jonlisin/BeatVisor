@@ -15,6 +15,41 @@ fn normalize(text: &str) -> String {
         .collect()
 }
 
+/// Join a number the game printed with letter spacing, e.g. "1 3 8" → "138".
+///
+/// The countdown banner sets its tempo in a wide, spaced face, and the engine
+/// returns the digits as three separate tokens. Only a run of single digits is
+/// joined, so "132 15" and "Lv.3 126" keep their words apart.
+fn compact(text: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut run = String::new();
+    for token in text.split_whitespace() {
+        let mut characters = token.chars();
+        let single = matches!((characters.next(), characters.next()), (Some(digit), None) if digit.is_ascii_digit());
+        if single {
+            run.push_str(token);
+            if run.chars().count() >= 3 {
+                out.push(std::mem::take(&mut run));
+            }
+            continue;
+        }
+        if !run.is_empty() {
+            out.push(std::mem::take(&mut run));
+        }
+        out.push(token.to_string());
+    }
+    if !run.is_empty() {
+        out.push(run);
+    }
+    out.join(" ")
+}
+
+/// Where the tempo unit sits, tolerating the letter the engine swaps at the end
+/// ("BPA", "BPÄ", "bp•"): the game only ever prints "BP" as part of "BPM".
+fn label_at(upper: &str) -> Option<usize> {
+    upper.find("BP")
+}
+
 /// Every run of digits with its byte offset in `text`.
 fn numbers(text: &str) -> Vec<(u32, usize)> {
     let mut found = Vec::new();
@@ -99,15 +134,102 @@ fn fuzzy_numbers(text: &str) -> Vec<(u32, usize)> {
     found
 }
 
+/// The longest song the game can load, in minutes: anything above this on a clock
+/// line is a score or a level, not a countdown.
+const CLOCK_MAX_MINUTES: u32 = 20;
+
+/// One digit read off the clock, repaired the same way as the tempo digits.
+fn clock_digit(character: char) -> Option<u32> {
+    digit_like(character).and_then(|digit| digit.to_digit(10))
+}
+
+/// Two adjacent characters as a two-digit number, or `None` unless at least one of
+/// them is a real digit: "O5" is 05, "IS" alone is nothing but letters.
+fn clock_pair(first: char, second: char) -> Option<u32> {
+    if !first.is_ascii_digit() && !second.is_ascii_digit() {
+        return None;
+    }
+    let tens = clock_digit(first)?;
+    let units = clock_digit(second)?;
+    Some(tens * 10 + units)
+}
+
+/// Seconds left on the song clock the game prints in the corner of its song panel,
+/// e.g. "05:31" → 331.
+///
+/// The clock is the one piece of the in-game picture that states the song is over
+/// rather than merely gone: while a match runs it counts down, and it reads 00:00
+/// the moment the song ends. Everything that is not shaped like `mm:ss` is ignored,
+/// and the minutes are capped so a level or a score cannot pass for a clock.
+pub fn parse_clock(raw: &str) -> Option<u32> {
+    // The engine pads the colon with spaces ("05 ： 31"), and the digits of the
+    // spaced clock face come back one apart ("0 5 ： 3 1"), so the line is read
+    // without any whitespace at all.
+    let text: String = normalize(raw)
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .collect();
+    let characters: Vec<char> = text.chars().collect();
+    for (index, separator) in characters.iter().enumerate() {
+        if !matches!(separator, ':' | '.' | ';' | '·' | '\'') {
+            continue;
+        }
+        // Seconds: exactly two characters after the separator, spaces allowed
+        // around it because the engine sometimes splits "05: 31".
+        let seconds: Vec<char> = characters
+            .iter()
+            .skip(index + 1)
+            .filter(|character| !character.is_whitespace())
+            .copied()
+            .collect();
+        if seconds.len() < 2 {
+            continue;
+        }
+        let Some(seconds) = clock_pair(seconds[0], seconds[1]) else {
+            continue;
+        };
+        // Minutes: one or two digits immediately before the separator.
+        let mut minutes: Vec<char> = Vec::new();
+        let mut cursor = index;
+        while cursor > 0 && minutes.len() < 2 {
+            cursor -= 1;
+            let character = characters[cursor];
+            if character.is_whitespace() {
+                break;
+            }
+            if clock_digit(character).is_none() {
+                break;
+            }
+            minutes.push(character);
+        }
+        if minutes.is_empty() {
+            continue;
+        }
+        minutes.reverse();
+        let parsed: Option<u32> = if minutes.len() == 2 {
+            clock_pair(minutes[0], minutes[1])
+        } else {
+            clock_digit(minutes[0])
+        };
+        let Some(minutes) = parsed else {
+            continue;
+        };
+        if minutes <= CLOCK_MAX_MINUTES && seconds <= 59 {
+            return Some(minutes * 60 + seconds);
+        }
+    }
+    None
+}
+
 /// The plausible tempo in one OCR line, or `None`.
 pub fn parse_bpm(raw: &str) -> Option<u32> {
-    let text = normalize(raw);
+    let text = compact(&normalize(raw));
     let upper = text.to_uppercase();
     let candidates = numbers(&text);
 
     // 1. A number whose run ends just before the "BPM" label ("132 BPM", "BPM:132"
     //    via the reverse case below) wins over anything else on the line.
-    if let Some(label) = upper.find("BPM") {
+    if let Some(label) = label_at(&upper) {
         let before = candidates
             .iter()
             .filter(|(_, at)| *at < label && label - at <= 6)
@@ -131,7 +253,7 @@ pub fn parse_bpm(raw: &str) -> Option<u32> {
 
     // 3. The digits came back with a letter in them ("12E bpm"): repair them and
     //    take the run sitting next to the label, within the game's range.
-    if let Some(label) = upper.find("BPM") {
+    if let Some(label) = label_at(&upper) {
         let near = fuzzy_numbers(&text)
             .into_iter()
             .filter(|(value, at)| {
@@ -160,14 +282,16 @@ pub fn parse_bpm(raw: &str) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_bpm;
+    use super::{parse_bpm, parse_clock};
 
     #[test]
     fn reads_the_label_in_either_order() {
         assert_eq!(parse_bpm("132 BPM"), Some(132));
         assert_eq!(parse_bpm("BPM:132"), Some(132));
         assert_eq!(parse_bpm("bpm 132"), Some(132));
-        assert_eq!(parse_bpm("BPM 1 3 2"), None);
+        // The countdown banner spaces its digits out ("1 3 8 BPM"), so a run of
+        // single digits is one number, not three.
+        assert_eq!(parse_bpm("BPM 1 3 2"), Some(132));
     }
 
     #[test]
@@ -191,5 +315,26 @@ mod tests {
         assert_eq!(parse_bpm("148"), Some(148));
         assert_eq!(parse_bpm("132 15"), Some(132));
         assert_eq!(parse_bpm("132 148"), None);
+    }
+
+    #[test]
+    fn reads_the_song_clock() {
+        assert_eq!(parse_clock("05:31"), Some(331));
+        assert_eq!(parse_clock("00:00"), Some(0));
+        assert_eq!(parse_clock("01:05"), Some(65));
+        assert_eq!(parse_clock("Remix) (138 bpm) 05:31"), Some(331));
+        // Full-width colon and split digits are the shapes the engine returns.
+        assert_eq!(parse_clock("05：31"), Some(331));
+        assert_eq!(parse_clock("05: 31"), Some(331));
+        assert_eq!(parse_clock("05.31"), Some(331));
+    }
+
+    #[test]
+    fn clock_letters_are_repaired_but_nonsense_is_not() {
+        assert_eq!(parse_clock("O5:3I"), Some(331));
+        assert_eq!(parse_clock("138 bpm"), None);
+        assert_eq!(parse_clock("Lv.3"), None);
+        assert_eq!(parse_clock("19:00 房间剩余"), Some(1140), "the room timer is a clock too");
+        assert_eq!(parse_clock("88:88"), None, "impossible clock");
     }
 }

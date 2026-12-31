@@ -62,6 +62,8 @@ export type AutoSnapshot = {
   armed: number | null;
   /** "select" while waiting for the match, "play" once readings apply at once. */
   scene: Scene;
+  /** Seconds left on the song clock the game prints in its song panel. */
+  clock: number | null;
 };
 
 export type PreviewResult = {
@@ -97,6 +99,13 @@ export type StripRect = {
 };
 
 export type AutoReading = { bpm: number; width: number; text: string };
+
+/** "05:31" out of 331 seconds, the shape the game prints on its song panel. */
+export function clockText(seconds: number): string {
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  return `${String(minutes).padStart(2, "0")}:${String(rest).padStart(2, "0")}`;
+}
 
 /** Paint a base64 RGBA buffer into a canvas so the panel shows exactly what OCR sees. */
 export function paintPreview(canvas: HTMLCanvasElement, preview: PreviewResult): void {

@@ -20,7 +20,7 @@ use crate::store;
 
 use super::{
     calibrate_once, capture, ocr, parse, preset_width, scan, Action, AutoState, Reading, Scene,
-    MATCH_START_MISSES,
+    FINISH_SECONDS, MATCH_START_MISSES,
 };
 
 const TICK: Duration = Duration::from_millis(400);
@@ -37,6 +37,9 @@ const PROBE_GIVE_UP: u32 = 20;
 const PROBE_EVERY: u32 = 3;
 /// Budget for one look at the playfield: the banner is large, the corner line small.
 const PROBE_DEADLINE: Duration = Duration::from_millis(900);
+/// The song clock counts in seconds, so half the ordinary cadence is enough to
+/// catch it reaching zero within a second of the song ending.
+const CLOCK_EVERY: u64 = 2;
 
 pub fn spawn(app: AppHandle, state: Arc<AppState>) {
     spawn_calibrator(app.clone(), state.clone());
@@ -44,9 +47,11 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
         // WinRT needs an apartment on this thread before the first OCR call.
         ocr::ensure_com();
         let mut last_error: Option<String> = None;
+        let mut tick: u64 = 0;
 
         loop {
             thread::sleep(TICK);
+            tick += 1;
 
             // A manual width becomes a training sample once it has stood still.
             if let Ok(mut guard) = state.auto.lock() {
@@ -130,6 +135,7 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
             // along its bottom for the first seconds of a song, and the corner line
             // keeps carrying the tempo after that.
             let mut started = false;
+            let mut banner_bpm: Option<u32> = None;
             if read.is_err() {
                 let probe_now = state
                     .auto
@@ -145,8 +151,29 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
                     .unwrap_or(false);
                 if probe_now {
                     if let Some(handle) = target {
-                        started = matches!(scan::probe(handle, PROBE_DEADLINE), Ok(Some(_)));
+                        if let Ok(evidence) = scan::probe(handle, PROBE_DEADLINE) {
+                            banner_bpm = evidence.bpm;
+                            // A tempo of its own, or a clock that is plainly still
+                            // counting down: either one means the match has begun.
+                            started = evidence.bpm.is_some()
+                                || evidence.clock.is_some_and(|seconds| seconds > FINISH_SECONDS);
+                        }
                     }
+                }
+            }
+
+            // The end of a song is stated by the clock in the song panel, and only
+            // while a match is running: it counts down to 00:00 and the shade goes
+            // back to its shortest so the result screen is readable again.
+            let mut clock_now: Option<u32> = None;
+            let watching = state
+                .auto
+                .lock()
+                .map(|guard| guard.runtime.scene == Scene::Play)
+                .unwrap_or(false);
+            if watching && tick % CLOCK_EVERY == 0 {
+                if let Some(handle) = target {
+                    clock_now = scan::clock(handle).ok().flatten();
                 }
             }
 
@@ -231,11 +258,42 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
                 Err(message) => {
                     guard.runtime.failures = guard.runtime.failures.saturating_add(1);
                     guard.note_miss();
-                    // Only the playfield printing a tempo releases the held width.
-                    let released = if started { guard.confirm_start() } else { None };
-                    if let Some(width) = released {
-                        let bpm = guard.runtime.bpm.unwrap_or(0);
-                        let source = guard.runtime.source.unwrap_or("curve");
+                    // Only the playfield printing a tempo, or a clock that is still
+                    // counting down, releases the held width.
+                    let released = if started {
+                        match banner_bpm {
+                            // The banner states the tempo of its own accord, so it
+                            // outranks the song-list read: recalculate the width from
+                            // it and apply the result rather than the held value.
+                            Some(bpm) => {
+                                let (width, source) = width_for(bpm, &presets, &guard);
+                                guard.runtime.source = Some(source);
+                                if guard.runtime.bpm != Some(bpm) {
+                                    guard.runtime.bpm = Some(bpm);
+                                    guard.runtime.reading = Some(Reading {
+                                        bpm,
+                                        width,
+                                        text: format!("{bpm} bpm"),
+                                    });
+                                    if let Some(reading) = guard.runtime.reading.clone() {
+                                        if let Err(error) = app.emit("auto-bpm", &reading) {
+                                            eprintln!("Failed to publish the BPM reading: {error}");
+                                        }
+                                    }
+                                }
+                                guard.confirm_start_with(width).map(|width| (width, bpm, source))
+                            }
+                            None => {
+                                let bpm = guard.runtime.bpm.unwrap_or(0);
+                                let source = guard.runtime.source.unwrap_or("curve");
+                                guard.confirm_start().map(|width| (width, bpm, source))
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some((width, bpm, source)) = released {
+                        guard.runtime.clock = None;
                         if let Err(error) = app.emit(
                             "auto-width",
                             serde_json::json!({ "width": width, "bpm": bpm, "source": source }),
@@ -244,7 +302,7 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
                         }
                         if let Err(error) = app.emit(
                             "auto-armed",
-                            serde_json::json!({ "armed": null, "scene": "play" }),
+                            serde_json::json!({ "armed": null, "scene": "play", "clock": null }),
                         ) {
                             eprintln!("Failed to publish the armed width: {error}");
                         }
@@ -267,11 +325,47 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
                 }
             }
 
+            // The song clock is the one statement that the match is over: the game
+            // counts it down to 00:00, and the shade goes back to its shortest so
+            // the result screen and the song list are readable again.
+            if let Some(seconds) = clock_now {
+                if let Some(width) = guard.note_clock(seconds) {
+                    let bpm = guard.runtime.bpm.unwrap_or(0);
+                    let source = guard.runtime.source.unwrap_or("curve");
+                    if let Err(error) = app.emit(
+                        "auto-width",
+                        serde_json::json!({ "width": width, "bpm": bpm, "source": source }),
+                    ) {
+                        eprintln!("Failed to retract the shade: {error}");
+                    }
+                    if let Err(error) = app.emit(
+                        "auto-armed",
+                        serde_json::json!({ "armed": null, "scene": "select", "clock": null }),
+                    ) {
+                        eprintln!("Failed to publish the scene: {error}");
+                    }
+                } else if let Err(error) = app.emit(
+                    "auto-armed",
+                    serde_json::json!({ "armed": null, "scene": "play", "clock": seconds }),
+                ) {
+                    eprintln!("Failed to publish the song clock: {error}");
+                }
+            }
+
             if guard.dirty {
                 guard.save(&app);
             }
         }
     });
+}
+
+/// Width and provenance for one tempo: the player's own presets first, the learned
+/// curve for everything they have not named.
+fn width_for(bpm: u32, presets: &[(String, u32)], state: &AutoState) -> (u32, &'static str) {
+    match preset_width(bpm, presets) {
+        Some(width) => (width, "preset"),
+        None => (state.config.engine.width_for(bpm), "curve"),
+    }
 }
 
 /// Read one strip: the whole line first, then a tight zoom on the number alone when

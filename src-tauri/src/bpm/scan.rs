@@ -41,19 +41,104 @@ pub struct Found {
 /// the client height where the band starts.
 const PROBE_TOP: f32 = 0.56;
 
-/// Look for a tempo anywhere in that band, once, without touching the stored boxes.
+/// The two readouts a running match prints, as fractions of the client area.
+///
+/// Both were measured on the game's own 1024 × 768 client: the countdown banner
+/// sits along the bottom centre while the song loads, and the song panel keeps a
+/// clock in the bottom-left corner for the whole song. The HUD scales with the
+/// picture, so the same fractions hold at every window size.
+const BANNER_BOX: (f32, f32, f32, f32) = (0.209, 0.858, 0.634, 0.087);
+const CLOCK_BOX: (f32, f32, f32, f32) = (0.137, 0.944, 0.079, 0.046);
+
+/// What one look at the playfield read: the banner's tempo, the corner clock, or
+/// neither.
+#[derive(Debug, Default)]
+pub struct Evidence {
+    pub bpm: Option<u32>,
+    /// Seconds left on the song clock.
+    pub clock: Option<u32>,
+}
+
+/// The playfield readouts, in screen pixels, for the client area in use now.
+fn strip(
+    origin: (i32, i32),
+    size: (i32, i32),
+    (fx, fy, fw, fh): (f32, f32, f32, f32),
+) -> (i32, i32, u32, u32) {
+    let width = ((fw * size.0 as f32).round() as i32).clamp(24, size.0.max(24));
+    let height = ((fh * size.1 as f32).round() as i32).clamp(12, size.1.max(12));
+    let left = origin.0 + (fx * size.0 as f32).round() as i32;
+    let top = origin.1 + (fy * size.1 as f32).round() as i32;
+    (left, top, width as u32, height as u32)
+}
+
+/// Read the song clock in the bottom-left song panel.
+///
+/// The clock is the one statement of the picture that a match is still running and
+/// that it is over: it counts down while the song plays and reads 00:00 when the
+/// song ends. An empty or covered box yields `None` rather than a guess.
+pub fn clock(target: isize) -> Result<Option<u32>, String> {
+    let origin =
+        platform::client_origin(target).ok_or_else(|| "游戏窗口已最小化或不可见".to_string())?;
+    let size = platform::client_size(target).ok_or_else(|| "读不到游戏窗口尺寸".to_string())?;
+    if size.0 < 200 || size.1 < 120 {
+        return Err("游戏窗口太小".to_string());
+    }
+    let (left, top, width, height) = strip(origin, size, CLOCK_BOX);
+    let frame = capture::capture(left, top, width, height)?;
+    // A shade drawn over the panel is flat colour; reading it would turn the box
+    // into whatever the player painted. Silence is the honest answer there.
+    if frame.mean_luma() < 4.0 {
+        return Ok(None);
+    }
+    let text = ocr::recognize(&frame, 3)?;
+    Ok(super::parse::parse_clock(&text))
+}
+
+/// Look for evidence that the match is on, once, without touching the stored boxes.
 ///
 /// Used while a width is held back in the song list: leaving the room blanks the
 /// list exactly like starting a song does, so a run of missed reads proves nothing.
-/// A tempo printed on the playfield itself is the one piece of evidence that the
-/// match has begun.
-pub fn probe(target: isize, deadline: Duration) -> Result<Option<u32>, String> {
+/// The tempo the game prints on the playfield — the big countdown banner first, then
+/// the corner line — and the running song clock are the evidence that the match has
+/// begun.
+pub fn probe(target: isize, deadline: Duration) -> Result<Evidence, String> {
     let origin = platform::client_origin(target)
         .ok_or_else(|| "游戏窗口已最小化或不可见".to_string())?;
     let (client_width, client_height) = platform::client_size(target)
         .ok_or_else(|| "读不到游戏窗口尺寸".to_string())?;
     if client_width < 200 || client_height < 120 {
         return Err("游戏窗口太小".to_string());
+    }
+
+    let mut evidence = Evidence::default();
+    let started = Instant::now();
+
+    // The banner is the largest tempo the game prints, so its own box is read
+    // first: cheaper than sweeping the band and far more faithful to the text.
+    let (left, top, width, height) = strip(
+        origin,
+        (client_width, client_height),
+        BANNER_BOX,
+    );
+    if let Ok(frame) = capture::capture(left, top, width, height) {
+        if frame.mean_luma() >= 4.0 {
+            for scale in [2u32, 3] {
+                if let Ok(text) = ocr::recognize(&frame, scale) {
+                    if let Some(bpm) = super::parse::parse_bpm(&text) {
+                        return Ok(Evidence {
+                            bpm: Some(bpm),
+                            clock: None,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // The clock keeps the same shape all song long and needs no bar of text.
+    if let Ok(Some(seconds)) = clock(target) {
+        evidence.clock = Some(seconds);
     }
 
     let top = (client_height as f32 * PROBE_TOP) as i32;
@@ -64,7 +149,6 @@ pub fn probe(target: isize, deadline: Duration) -> Result<Option<u32>, String> {
         return Err("截图全黑：游戏可能处于独占全屏".to_string());
     }
 
-    let started = Instant::now();
     let half = client_width as u32 / 2;
     // The banner is wide and the corner line is small, so the band is read whole
     // first and then in two halves at a bigger upscale.
@@ -84,10 +168,13 @@ pub fn probe(target: isize, deadline: Duration) -> Result<Option<u32>, String> {
             continue;
         };
         if let Some(bpm) = found.into_iter().find_map(|entry| entry.bpm) {
-            return Ok(Some(bpm));
+            return Ok(Evidence {
+                bpm: Some(bpm),
+                clock: evidence.clock,
+            });
         }
     }
-    Ok(None)
+    Ok(evidence)
 }
 
 /// Scan the target window's client area and return up to `REGION_SLOTS` boxes.
