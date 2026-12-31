@@ -236,26 +236,7 @@ fn pad_frame(luma: &[u8], width: usize, height: usize) -> (Vec<u8>, usize, usize
     if width == 0 || height == 0 {
         return (Vec::new(), width, height);
     }
-    let mut edge: Vec<u8> = Vec::with_capacity(2 * (width + height));
-    for x in 0..width {
-        edge.push(luma[x]);
-        edge.push(luma[(height - 1) * width + x]);
-    }
-    for y in 0..height {
-        edge.push(luma[y * width]);
-        edge.push(luma[y * width + width - 1]);
-    }
-    edge.sort_unstable();
-    let fill = edge[edge.len() / 2];
-
-    let wide = width + MARGIN * 2;
-    let tall = height + MARGIN * 2;
-    let mut out = vec![fill; wide * tall];
-    for y in 0..height {
-        let target = (y + MARGIN) * wide + MARGIN;
-        out[target..target + width].copy_from_slice(&luma[y * width..y * width + width]);
-    }
-    (out, wide, tall)
+    border_luma(luma, width, height, MARGIN)
 }
 
 fn luma_of(frame: &Frame) -> Option<(Vec<u8>, usize, usize)> {
@@ -477,6 +458,190 @@ fn render_binary(
 fn recognize_canvas(canvas: &[u8], width: usize, height: usize) -> Result<String, String> {
     let engine = engine()?;
     recognize_with_engine(&engine, canvas, width, height)
+}
+
+/// What an anchored read of the digits in front of the unit found.
+pub struct Anchored {
+    /// The tempo the digit crops agreed on.
+    pub bpm: Option<u32>,
+    /// Whether the "bpm" unit was found at all. When it was, a missing number is a
+    /// read the engine could not finish, not a strip with nothing on it.
+    pub label_seen: bool,
+}
+
+/// Read the tempo digits alone, cropped immediately in front of the "bpm" unit.
+///
+/// The song list sets its row in an 11 px tinted face, and the engine cannot hold
+/// three digits of it together: whole-line reads come back as `． 6 1`, `-VT7 1 bpm`
+/// or `13 刂` — the level digit plus the first digit of the tempo, with the tail
+/// gone. The digits do survive on their own, though, and they survive best when the
+/// crop is widened with a smooth (bilinear) upscale rather than pixel blocks: on the
+/// same frames, block upscales still returned `7 1` where smooth ones returned
+/// `Lv.6 130 bpm` and `Lv.7 155 bpm`.
+///
+/// So the unit is located first, then two crops of the number in front of it are
+/// read at two upscales, and only a value the crops agree on is returned.
+pub fn anchored_tempo(frame: &Frame) -> Anchored {
+    let mut out = Anchored {
+        bpm: None,
+        label_seen: false,
+    };
+    let Ok(words) = words(frame, 4) else {
+        return out;
+    };
+    let mut labels: Vec<&Word> = Vec::new();
+    for word in &words {
+        let lowered = word.text.to_lowercase();
+        if !(lowered.contains("bpm") || lowered.starts_with("bp")) {
+            continue;
+        }
+        // The same unit is reported by several renderings; one crop per place is
+        // enough, and reading it twice would only double-count the same picture.
+        if labels.iter().any(|seen| (seen.left - word.left).abs() <= 4) {
+            continue;
+        }
+        labels.push(word);
+    }
+    if labels.is_empty() {
+        return out;
+    }
+    out.label_seen = true;
+
+    let mut votes: Vec<(u32, usize)> = Vec::new();
+    for label in labels.iter().take(2) {
+        for reach in [1.15f32, 1.45] {
+            let span = (label.width as f32 * reach).round() as i32;
+            let left = label.left - span;
+            let right = label.left + 2;
+            let top = label.top - 3;
+            let bottom = label.top + label.height as i32 + 3;
+            let (left, top, right, bottom) = (
+                left.max(0),
+                top.max(0),
+                right.min(frame.width as i32),
+                bottom.min(frame.height as i32),
+            );
+            if right <= left || bottom <= top {
+                continue;
+            }
+            let Some(patch) = frame.crop(
+                left as u32,
+                top as u32,
+                (right - left) as u32,
+                (bottom - top) as u32,
+            ) else {
+                continue;
+            };
+            for scale in [8u32, 12] {
+                let Some(bpm) = read_digits(&patch, scale) else {
+                    continue;
+                };
+                match votes.iter_mut().find(|(value, _)| *value == bpm) {
+                    Some(entry) => entry.1 += 1,
+                    None => votes.push((bpm, 1)),
+                }
+            }
+        }
+    }
+    votes.sort_by(|left, right| right.1.cmp(&left.1));
+    out.bpm = match votes.as_slice() {
+        [best, second, ..] if best.1 == second.1 => None,
+        [(value, count), ..] if *count >= 2 => Some(*value),
+        _ => None,
+    };
+    out
+}
+
+/// One crop of tempo digits, read at `scale` on a smoothly stretched picture.
+fn read_digits(patch: &Frame, scale: u32) -> Option<u32> {
+    read_digits_text(patch, scale)
+        .as_deref()
+        .and_then(super::parse::tempo_digits)
+}
+
+/// Border the digit crop keeps so the glyphs never touch the bitmap boundary. The
+/// engine returns nothing for a picture whose characters run to the edge, and a wide
+/// border is just as bad: a 16 px frame leaves the glyphs such a small share of the
+/// picture that the same frames read as "" instead of "130".
+const DIGIT_BORDER: usize = 2;
+
+/// The raw text of one digit crop, for the debug trace and the parser above.
+fn read_digits_text(patch: &Frame, scale: u32) -> Option<String> {
+    let (luma, width, height) = luma_of(patch)?;
+    let (luma, width, height) = border_luma(&luma, width, height, DIGIT_BORDER);
+    let lowest = luma.iter().copied().min().unwrap_or(0);
+    let highest = luma.iter().copied().max().unwrap_or(255);
+    let span = u32::from(highest.saturating_sub(lowest)).max(1);
+    let (canvas, canvas_width, canvas_height) = smooth(
+        &luma
+            .iter()
+            .map(|value| ((u32::from(*value).saturating_sub(u32::from(lowest))) * 255 / span) as u8)
+            .collect::<Vec<u8>>(),
+        width,
+        height,
+        scale,
+    );
+    recognize_canvas(&canvas, canvas_width, canvas_height).ok()
+}
+
+/// Frame the picture with the colour it already has along its edge.
+fn border_luma(luma: &[u8], width: usize, height: usize, border: usize) -> (Vec<u8>, usize, usize) {
+    if border == 0 || width == 0 || height == 0 {
+        return (luma.to_vec(), width, height);
+    }
+    let mut edge: Vec<u8> = Vec::with_capacity(2 * (width + height));
+    for x in 0..width {
+        edge.push(luma[x]);
+        edge.push(luma[(height - 1) * width + x]);
+    }
+    for y in 0..height {
+        edge.push(luma[y * width]);
+        edge.push(luma[y * width + width - 1]);
+    }
+    edge.sort_unstable();
+    let fill = edge[edge.len() / 2];
+    let wide = width + border * 2;
+    let tall = height + border * 2;
+    let mut out = vec![fill; wide * tall];
+    for y in 0..height {
+        let target = (y + border) * wide + border;
+        out[target..target + width].copy_from_slice(&luma[y * width..y * width + width]);
+    }
+    (out, wide, tall)
+}
+
+/// Grow the picture smoothly instead of repeating pixels: glyph strokes stay
+/// continuous, which is what the engine's line detector needs at this size.
+fn smooth(plane: &[u8], width: usize, height: usize, scale: u32) -> Canvas {
+    let wide = width * scale.max(1) as usize;
+    let tall = height * scale.max(1) as usize;
+    let step = scale.max(1) as f32;
+    let mut canvas = vec![255u8; wide * tall * 4];
+    for y in 0..tall {
+        let source_y = (y as f32 + 0.5) / step - 0.5;
+        let top = source_y.max(0.0) as usize;
+        let bottom = (top + 1).min(height.saturating_sub(1));
+        let mix_y = (source_y - top as f32).clamp(0.0, 1.0);
+        for x in 0..wide {
+            let source_x = (x as f32 + 0.5) / step - 0.5;
+            let left = source_x.max(0.0) as usize;
+            let right = (left + 1).min(width.saturating_sub(1));
+            let mix_x = (source_x - left as f32).clamp(0.0, 1.0);
+            let upper = f32::from(plane[top * width + left]) * (1.0 - mix_x)
+                + f32::from(plane[top * width + right]) * mix_x;
+            let lower = f32::from(plane[bottom * width + left]) * (1.0 - mix_x)
+                + f32::from(plane[bottom * width + right]) * mix_x;
+            let value = (upper * (1.0 - mix_y) + lower * mix_y).clamp(0.0, 255.0) as u8;
+            // Dark glyphs on white, the polarity the engine reads best.
+            let level = 255 - value;
+            let at = (y * wide + x) * 4;
+            canvas[at] = level;
+            canvas[at + 1] = level;
+            canvas[at + 2] = level;
+            canvas[at + 3] = 255;
+        }
+    }
+    (canvas, wide, tall)
 }
 
 /// One word as the engine placed it, in the frame's own pixels.

@@ -226,6 +226,32 @@ pub fn parse_clock(raw: &str) -> Option<u32> {
     None
 }
 
+/// The rightmost number in a crop that holds nothing but the tempo digits.
+///
+/// The song list writes `Lv.6 130 bpm`, so a crop taken in front of the unit can
+/// still start a digit or two too far left and catch the level. The tempo is the
+/// number nearest the unit, so the rightmost in-range run is the one to keep —
+/// which also throws away the half-read fragments (`1`, `30`) the 11 px font
+/// produces, because they fall outside the 60–220 window.
+pub fn tempo_digits(raw: &str) -> Option<u32> {
+    let text = compact(&normalize(raw));
+    // Digits the engine read cleanly win: a trailing letter ("130 t", "155t") ends
+    // the run, so the number stays whole. Only when no clean run is in the window do
+    // the repaired ones count ("12E" → 126).
+    if let Some((value, _)) = numbers(&text)
+        .into_iter()
+        .filter(|(value, _)| (BPM_MIN..=BPM_MAX).contains(value))
+        .max_by_key(|(_, at)| *at)
+    {
+        return Some(value);
+    }
+    fuzzy_numbers(&text)
+        .into_iter()
+        .filter(|(value, _)| (BPM_MIN..=BPM_MAX).contains(value))
+        .max_by_key(|(_, at)| *at)
+        .map(|(value, _)| value)
+}
+
 /// The plausible tempo in one OCR line, or `None`.
 pub fn parse_bpm(raw: &str) -> Option<u32> {
     let text = compact(&normalize(raw));
@@ -342,6 +368,32 @@ mod tests {
         assert_eq!(parse_bpm_labelled("-v.7 155 bpm"), Some(155));
         assert_eq!(parse_bpm_labelled("13E bpm"), Some(136));
         assert_eq!(parse_bpm_labelled("Lv.8 136"), None);
+    }
+
+    #[test]
+    fn a_crop_of_the_digits_keeps_the_tempo_and_drops_the_level() {
+        use super::tempo_digits;
+        // What the digit crop in front of the unit actually returns on the song list:
+        // a trailing stray character is normal, and the tail of the tempo must not
+        // be lost to it.
+        assert_eq!(tempo_digits("130 t"), Some(130));
+        assert_eq!(tempo_digits("155t"), Some(155));
+        assert_eq!(tempo_digits("130 E"), Some(130));
+        assert_eq!(tempo_digits("130]"), Some(130));
+        // A crop that starts a little too far left catches the level digit; the
+        // tempo is the number nearest the unit.
+        assert_eq!(tempo_digits("6 130"), Some(130));
+        assert_eq!(tempo_digits("5 130E"), Some(130));
+        assert_eq!(tempo_digits("0 155"), Some(155));
+        // Half a tempo is not a tempo: 13, 30 and a lone 1 all fall outside 60–220,
+        // which is what stops a fragment from moving the shade.
+        assert_eq!(tempo_digits("13"), None);
+        assert_eq!(tempo_digits("30"), None);
+        assert_eq!(tempo_digits("1 t"), None);
+        assert_eq!(tempo_digits(""), None);
+        // Two-digit tempos are real songs, and the level next to them is not one.
+        assert_eq!(tempo_digits("6 85"), Some(85));
+        assert_eq!(tempo_digits("85t"), Some(85));
     }
 
     #[test]

@@ -20,7 +20,7 @@ use crate::store;
 
 use super::{
     Action, AutoState, FINISH_SECONDS, MATCH_START_MISSES, Reading, Scene, StripRect,
-    calibrate_once, capture, ocr, parse, preset_width, scan,
+    calibrate_once, capture, ocr, preset_width, scan,
 };
 
 const TICK: Duration = Duration::from_millis(400);
@@ -370,13 +370,25 @@ fn width_for(bpm: u32, presets: &[(String, u32)], state: &AutoState) -> (u32, &'
     }
 }
 
-/// Read one strip: the whole line first, then a tight zoom on the number alone when
-/// the line is too small for the engine to keep its digits.
+/// Read one strip: the digits in front of the unit first, the whole line as a
+/// fallback for strips framed without a readable unit.
 fn read_tempo(frame: &capture::Frame) -> Result<(u32, String), String> {
-    // The renderings are counted rather than trusted one by one: in the song list a
-    // single pass can lose digits and leave a fragment of the title standing in for
-    // the tempo. Two upscales are counted because each one misreads its own way: a
-    // digit 3× loses usually survives 5×, and the votes add up.
+    // The row is set in an 11 px tinted face where a whole-line read loses the tail
+    // of the tempo ("Lv.6 130 bpm" → "． 6 1"); two crops of the digits alone, on a
+    // smoothly stretched picture, read it whole.
+    let anchored = ocr::anchored_tempo(frame);
+    if let Some(bpm) = anchored.bpm {
+        // The panel prints this line verbatim, so it stays the shape the game uses.
+        return Ok((bpm, format!("{bpm} bpm")));
+    }
+    // The unit was there but its digits were not read whole. Adjusting on a fragment
+    // is worse than waiting a beat for the next frame.
+    if anchored.label_seen {
+        return Err("框内曲速数字未能读全，已跳过本次读数".to_string());
+    }
+
+    // No unit on the strip: count the renderings of the whole line instead. Two
+    // upscales are counted because each one misreads its own way.
     let mut sweep = ocr::tempo_votes(frame, 3);
     if sweep.text_seen {
         let finer = ocr::tempo_votes(frame, 5);
@@ -394,78 +406,10 @@ fn read_tempo(frame: &capture::Frame) -> Result<(u32, String), String> {
         [best, ..] => Some(*best),
         [] => None,
     };
-    if let Some((bpm, _)) = agreed {
-        // The panel prints this line verbatim, so it stays the shape the game uses.
-        return Ok((bpm, format!("{bpm} bpm")));
+    match agreed {
+        Some((bpm, _)) => Ok((bpm, format!("{bpm} bpm"))),
+        None => Err("未在框选区域内找到 60–220 的 BPM 数字".to_string()),
     }
-    // A blank strip — the song list while the room redraws its cards — has nothing
-    // to zoom into, and trying anyway would burn a second OCR sweep per tick.
-    if sweep.text_seen {
-        if let Some(found) = zoom_on_number(frame) {
-            return Ok(found);
-        }
-    }
-    Err("未在框选区域内找到 60–220 的 BPM 数字".to_string())
-}
-
-/// Crop the word in front of "bpm" and read it on its own at a bigger upscale.
-///
-/// The in-game corner line is about 11 px tall, which is where the engine starts
-/// dropping digits from a whole phrase — but two or three digits on their own, with
-/// nothing else to distract it, often survive.
-fn zoom_on_number(frame: &capture::Frame) -> Option<(u32, String)> {
-    for scale in [3u32, 4] {
-        let Ok(words) = ocr::words(frame, scale) else {
-            continue;
-        };
-        // The digits sit immediately left of the unit; taking the nearest word by
-        // position rather than by order keeps a word the engine reordered from
-        // being read as the tempo.
-        let Some(label) = words
-            .iter()
-            .find(|word| word.text.to_lowercase().contains("bpm"))
-        else {
-            continue;
-        };
-        let number = words
-            .iter()
-            .filter(|word| word.left + word.width as i32 <= label.left + 2)
-            .max_by_key(|word| word.left + word.width as i32);
-        let Some(number) = number else {
-            continue;
-        };
-        // The word often parses as it stands; when it does not, three digits alone
-        // at a bigger upscale still usually do.
-        let base_left = number.left;
-        let base_right = number.left + number.width as i32 + 2;
-        let top = (number.top - 4).max(0);
-        let bottom = (number.top + number.height as i32 + 4).min(frame.height as i32);
-        for attempt in 0..2 {
-            // Second look: reach a little further left, because the leading digit is
-            // the one that goes missing when the glyph cluster is cut short.
-            let reach = if attempt == 0 { 4 } else { 8 };
-            let left = (base_left - reach).max(0);
-            let right = (base_right + 4).min(frame.width as i32);
-            if right <= left || bottom <= top {
-                break;
-            }
-            let Some(patch) = frame.crop(
-                left as u32,
-                top as u32,
-                (right - left) as u32,
-                (bottom - top) as u32,
-            ) else {
-                break;
-            };
-            let scale = if attempt == 0 { 6 } else { 4 };
-            if let Ok(text) = ocr::recognize(&patch, scale) {
-                if let Some(bpm) = parse::parse_bpm(&text) {
-                    return Some((bpm, format!("{bpm} bpm")));
-                }
-            }
-        }
-    }
-    None
 }
 
 /// The patch actually read: the stored box plus room around it.
