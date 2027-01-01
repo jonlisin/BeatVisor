@@ -69,6 +69,8 @@ export const commands = {
   autoRemoveAnchor: "auto_remove_anchor",
   autoNoteManual: "auto_note_manual",
   autoNoteShade: "auto_note_shade",
+  autoSettleWidth: "auto_settle_width",
+  autoHeadWidth: "auto_head_width",
   autoDeleteSample: "auto_delete_sample",
   autoResetLearning: "auto_reset_learning",
 } as const;

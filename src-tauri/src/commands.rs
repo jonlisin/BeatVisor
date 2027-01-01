@@ -57,24 +57,21 @@ pub fn set_interaction_settings(
     shortcuts_enabled: bool,
     auto_owns_width: Option<bool>,
 ) -> Result<(), String> {
-    // While the tempo reader holds the shade, the caller still reports the player's
-    // own width: the width on screen is the reader's runtime value, and the region
-    // that accepts the mouse has to stay the one the player can see.
-    let reader_width = state
-        .auto
-        .lock()
-        .ok()
-        .and_then(|auto| auto.runtime.shade_width);
     let mut interaction = state
         .interaction
         .lock()
         .map_err(|error| error.to_string())?;
     interaction.width = width;
-    interaction.displayed_width = if auto_owns_width == Some(true) {
-        reader_width.unwrap_or(width)
-    } else {
-        width
-    };
+    // While the tempo reader holds the shade, this command knows the player's own
+    // width, not the one on screen, so it must leave the drawn width alone: the
+    // overlay reports back the width it settles on, and that report is the only
+    // thing allowed to move the value the mouse and the arrows work from. Trusting
+    // a cached reader value here is what once left the hit area 5 px short of the
+    // shade that was actually being drawn.
+    if auto_owns_width != Some(true) {
+        interaction.displayed_width = width;
+        interaction.head_width = None;
+    }
     interaction.height = height;
     interaction.position = position;
     interaction.locked = locked;

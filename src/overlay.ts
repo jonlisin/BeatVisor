@@ -32,12 +32,37 @@ root.classList.add("overlay-mode");
 // throttled, which is exactly why the jump used to survive the trip to the screen.
 let drawnWidth = settings.width;
 let easeFrame: number | null = null;
+// Last width handed to the backend as "this is what is on screen". The backend turns
+// clicks and arrow keys into width changes using this number, so it may only ever be
+// a width that has finished drawing — never a request, never a frame mid-ease.
+let reportedWidth: number | null = null;
 // The system-wide "reduce motion" switch outranks the effect: a player who turned
 // animation off gets the width change without movement.
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
 const drawWidth = (width: number) => {
   root.style.setProperty("--mask-width", `${width}px`);
+};
+
+const reportSettledWidth = (width: number) => {
+  if (!isTauri || reportedWidth === width) return;
+  reportedWidth = width;
+  invokeTauri(commands.autoSettleWidth, { width }).catch((error: unknown) => {
+    console.error("同步挡板实际宽度失败：", error);
+  });
+};
+
+/**
+ * Tell the backend where the shade is gliding to.
+ *
+ * Only the arrow step uses this: pressing an arrow mid-glide must add one pixel to
+ * the width the shade is about to reach, not to the one it has already left.
+ */
+const reportHeadingWidth = (width: number) => {
+  if (!isTauri) return;
+  invokeTauri(commands.autoHeadWidth, { width }).catch((error: unknown) => {
+    console.error("同步挡板目标宽度失败：", error);
+  });
 };
 
 const cancelWidthEase = () => {
@@ -52,6 +77,7 @@ const settleWidth = (width: number) => {
   cancelWidthEase();
   drawnWidth = width;
   drawWidth(width);
+  reportSettledWidth(width);
 };
 
 /**
@@ -232,6 +258,7 @@ if (isTauri) {
       // paint for a frame first and turn the ease into a small hop.
       drawnWidth = previous;
       drawWidth(previous);
+      reportHeadingWidth(settings.width);
       easeWidthTo(settings.width);
     } else {
       settleWidth(settings.width);
@@ -258,14 +285,16 @@ if (isTauri) {
 
   // A click on a shade can hand this window the keyboard. The global hook covers the
   // in-game case, so arrows pressed while this window owns the keyboard are forwarded
-  // as width changes here instead of being swallowed by the webview.
+  // as width changes here instead of being swallowed by the webview. The step starts
+  // from the width that is really drawn: mid-ease `settings.width` is already the
+  // destination, and stepping from it would add a pixel the player cannot see.
   window.addEventListener("keydown", (event) => {
     if (settings.locked) return;
     const wider = event.key === "ArrowUp" || event.key === "ArrowRight";
     const narrower = event.key === "ArrowDown" || event.key === "ArrowLeft";
     if (!wider && !narrower) return;
     event.preventDefault();
-    const width = clampMaskWidth(settings.width + (wider ? 1 : -1));
+    const width = clampMaskWidth(drawnWidth + (wider ? 1 : -1));
     emitTauri(events.widthControlAdjusted, width).catch((error: unknown) => {
       console.error("同步挡板宽度失败：", error);
     });

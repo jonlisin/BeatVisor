@@ -60,6 +60,12 @@ pub struct InteractionSettings {
     /// tempo reader holds the shade: the click-through test and the arrow-key step
     /// both have to start from what the player can see, not from their own width.
     pub displayed_width: u32,
+    /// Width the shade is currently heading to while it glides there.
+    ///
+    /// An arrow pressed mid-glide has to step from the width the shade is about to
+    /// reach, not from the last one it settled on: stepping from the old width would
+    /// throw away the whole difference and look like a wrong width was selected.
+    pub head_width: Option<u32>,
     pub height: u32,
     pub position: f32,
     pub scale_factor: f32,
@@ -149,6 +155,7 @@ impl AppState {
             interaction: Mutex::new(InteractionSettings {
                 width: 200,
                 displayed_width: 200,
+                head_width: None,
                 height: 200,
                 position: 68.7,
                 scale_factor: 1.0,

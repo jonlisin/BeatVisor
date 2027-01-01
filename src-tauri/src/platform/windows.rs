@@ -237,8 +237,9 @@ unsafe extern "system" fn keyboard_hook(code: i32, message: usize, data: isize) 
         if let Ok(mut interaction) = state.interaction.lock() {
             // The first arrow after the reader moved the shade has to step from the
             // width that is really on screen, otherwise 194 px would jump to 21 and
-            // look like the key did nothing.
-            let old_width = interaction.displayed_width;
+            // look like the key did nothing. While the shade is still gliding, the
+            // width it is heading to is the honest starting point.
+            let old_width = interaction.head_width.unwrap_or(interaction.displayed_width);
             // All four arrows widen or narrow the shades: up and right longer, down
             // and left shorter. Height is set on the Appearance page only.
             match vk {
@@ -248,6 +249,7 @@ unsafe extern "system" fn keyboard_hook(code: i32, message: usize, data: isize) 
             }
             if old_width != interaction.displayed_width {
                 interaction.width = interaction.displayed_width;
+                interaction.head_width = None;
                 crate::state::touch_activity(state.as_ref());
                 HOOK_ADJUSTED.store(true, std::sync::atomic::Ordering::SeqCst);
             }
