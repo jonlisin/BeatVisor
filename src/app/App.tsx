@@ -523,6 +523,8 @@ export function App() {
             <AutoBpmPanel
               currentWidth={settings.width}
               bpmPresets={settings.presets.filter((preset) => preset.bpm !== null).length}
+              mode={settings.autoPanelMode}
+              onModeChange={(mode) => actions.update({ autoPanelMode: mode })}
               onStatus={actions.setStatus}
             />
           )}

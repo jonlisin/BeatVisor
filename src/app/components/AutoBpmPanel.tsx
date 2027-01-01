@@ -5,9 +5,10 @@
 // sections are laid out as one full-width card plus a two-column pair below it.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { GlassButton, GlassCard } from "@/components/liquid-glass";
+import { GlassButton, GlassCard, GlassTabs } from "@/components/liquid-glass";
 import { Switch } from "@/components/liquid-glass/controls/Switch";
 import { isTauri, invokeTauri, listenTauri, commands, events } from "@/shared/tauri";
+import type { AutoPanelMode } from "@/shared/settings";
 import {
   BPM_MIN,
   BPM_MAX,
@@ -36,10 +37,13 @@ type Props = {
   currentWidth: number;
   /** How many presets name a tempo; the reader stays off below {@link PRESETS_NEEDED}. */
   bpmPresets: number;
+  /** Novice shows the reading and the width it holds; master shows the tuning tools too. */
+  mode: AutoPanelMode;
+  onModeChange: (mode: AutoPanelMode) => void;
   onStatus: (text: string) => void;
 };
 
-export function AutoBpmPanel({ currentWidth, bpmPresets, onStatus }: Props) {
+export function AutoBpmPanel({ currentWidth, bpmPresets, mode, onModeChange, onStatus }: Props) {
   const [snapshot, setSnapshot] = useState<AutoSnapshot | null>(null);
   const [slot, setSlot] = useState(0);
   const [preview, setPreview] = useState<PreviewResult | null>(null);
@@ -248,6 +252,9 @@ export function AutoBpmPanel({ currentWidth, bpmPresets, onStatus }: Props) {
             : "";
   const calibrating = Boolean(snapshot?.calibrating);
   const needsCalibration = Boolean(snapshot?.needsCalibration);
+  // Novice keeps the page to the reading, the width it holds and the switch; every
+  // strip, slot and sample belongs to master.
+  const master = mode === "master";
 
   const chooseSlot = (next: number) => {
     setSlot(next);
@@ -258,10 +265,22 @@ export function AutoBpmPanel({ currentWidth, bpmPresets, onStatus }: Props) {
     <>
       {/* ---- 1. Where the tempo is read, and the live reading ---- */}
       <GlassCard className="shrink-0 px-3 py-2.5">
-        <div className="flex items-baseline gap-2">
+        <div className="flex items-center gap-2">
           <span className="shell-eyebrow shrink-0 whitespace-nowrap font-bold uppercase tracking-[0.13em] text-[color:var(--accent)]">{t("按曲速自动")}</span>
           <h2 className="shrink-0 text-[13px] font-bold">{t("BPM 自动挡屏")}</h2>
-          <span className="ml-auto shrink-0 rounded-full bg-[#7867ff]/20 px-2 py-0.5 text-[11px] font-bold tabular-nums text-[color:var(--accent)]">
+          <GlassTabs
+            aria-label={t("自动挡屏显示模式")}
+            options={[
+              { value: "novice", label: t("菜鸟模式") },
+              { value: "master", label: t("大师模式") },
+            ]}
+            value={mode}
+            onValueChange={(next) => onModeChange(next as AutoPanelMode)}
+            size="xs"
+            className="ml-auto w-[132px] shrink-0"
+            itemClassName="flex-1"
+          />
+          <span className="shrink-0 rounded-full bg-[#7867ff]/20 px-2 py-0.5 text-[11px] font-bold tabular-nums text-[color:var(--accent)]">
             {snapshot?.bpm ? `${snapshot.bpm} BPM` : t("未识别")}
           </span>
         </div>
@@ -283,43 +302,47 @@ export function AutoBpmPanel({ currentWidth, bpmPresets, onStatus }: Props) {
           </div>
         </div>
 
-        <div className="mt-1.5 flex items-center gap-1.5">
-          <GlassButton size="sm" className="h-[26px] shrink-0 btn-label" onClick={() => void calibrate()} disabled={busy || calibrating}>
-            {calibrating ? t("正在定位…") : t("自动定位")}
-          </GlassButton>
-          <span className="min-w-0 flex-1 truncate text-[10px] leading-snug text-[color:var(--tx-2)]">
-            {calibrating
-              ? t("正在扫描游戏画面，寻找显示曲速的位置…")
-              : needsCalibration
-                ? t("尚未定位，开启后会在后台自动寻找")
-                : t("已定位 {n} 处，每 0.4 秒依次读取", { n: regions.length })}
-          </span>
-        </div>
+        {master && (
+          <>
+            <div className="mt-1.5 flex items-center gap-1.5">
+              <GlassButton size="sm" className="h-[26px] shrink-0 btn-label" onClick={() => void calibrate()} disabled={busy || calibrating}>
+                {calibrating ? t("正在定位…") : t("自动定位")}
+              </GlassButton>
+              <span className="min-w-0 flex-1 truncate text-[10px] leading-snug text-[color:var(--tx-2)]">
+                {calibrating
+                  ? t("正在扫描游戏画面，寻找显示曲速的位置…")
+                  : needsCalibration
+                    ? t("尚未定位，开启后会在后台自动寻找")
+                    : t("已定位 {n} 处，每 0.4 秒依次读取", { n: regions.length })}
+              </span>
+            </div>
 
-        <div className="mt-1.5 flex items-center gap-1.5">
-          <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
-            {regions.map((entry, index) => (
-              <button
-                key={entry.slot}
-                type="button"
-                onClick={() => chooseSlot(entry.slot)}
-                className={`${CHIP} shrink-0 ${
-                  slot === entry.slot
-                    ? "bg-[#7867ff]/25 font-bold text-[color:var(--accent)]"
-                    : "bg-[color:var(--fill-1)] text-[color:var(--tx-2)]"
-                }`}
-                title={t("切换要预览的位置")}
-              >
-                {t("位置 {n}", { n: index + 1 })}
-              </button>
-            ))}
-            {regions.length === 0 && (
-              <span className="shrink-0 text-[10px] text-[color:var(--tx-3)]">{t("尚未定位")}</span>
-            )}
-          </div>
-          <GlassButton size="sm" className="h-[26px] shrink-0 btn-label" onClick={() => void pickCorner()}>{t("手动框选")}</GlassButton>
-          <GlassButton size="sm" className="h-[26px] shrink-0 btn-label" onClick={() => void runPreview()} disabled={busy}>{t("预览")}</GlassButton>
-        </div>
+            <div className="mt-1.5 flex items-center gap-1.5">
+              <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+                {regions.map((entry, index) => (
+                  <button
+                    key={entry.slot}
+                    type="button"
+                    onClick={() => chooseSlot(entry.slot)}
+                    className={`${CHIP} shrink-0 ${
+                      slot === entry.slot
+                        ? "bg-[#7867ff]/25 font-bold text-[color:var(--accent)]"
+                        : "bg-[color:var(--fill-1)] text-[color:var(--tx-2)]"
+                    }`}
+                    title={t("切换要预览的位置")}
+                  >
+                    {t("位置 {n}", { n: index + 1 })}
+                  </button>
+                ))}
+                {regions.length === 0 && (
+                  <span className="shrink-0 text-[10px] text-[color:var(--tx-3)]">{t("尚未定位")}</span>
+                )}
+              </div>
+              <GlassButton size="sm" className="h-[26px] shrink-0 btn-label" onClick={() => void pickCorner()}>{t("手动框选")}</GlassButton>
+              <GlassButton size="sm" className="h-[26px] shrink-0 btn-label" onClick={() => void runPreview()} disabled={busy}>{t("预览")}</GlassButton>
+            </div>
+          </>
+        )}
 
         <div className="mt-1 flex items-center gap-2">
           <div className="min-w-0 flex-1">
@@ -336,7 +359,7 @@ export function AutoBpmPanel({ currentWidth, bpmPresets, onStatus }: Props) {
                     : t("尚未定位")}
             </p>
           </div>
-          {preview && (
+          {master && preview && (
             <canvas
               ref={canvasRef}
               className="h-8 max-w-[120px] shrink-0 rounded bg-black/60"
@@ -347,8 +370,9 @@ export function AutoBpmPanel({ currentWidth, bpmPresets, onStatus }: Props) {
         {errorLine && <p className="mt-0.5 truncate text-[10px] leading-snug text-[color:var(--warn)]">{errorLine}</p>}
       </GlassCard>
 
-      {/* ---- 2. The curve, and the samples it learned from ---- */}
-      <div className="mt-1.5 grid min-h-0 flex-1 grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] gap-2">
+      {/* ---- 2. Master keeps the curve and the samples; novice keeps only the reading ---- */}
+      {master ? (
+        <div className="mt-1.5 grid min-h-0 flex-1 grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] gap-2">
         <GlassCard className="flex min-h-0 flex-col p-2">
           <div className="flex items-baseline gap-2">
             <span className="shell-eyebrow shrink-0 whitespace-nowrap font-bold uppercase tracking-[0.13em] text-[color:var(--accent)]">{t("宽度映射")}</span>
@@ -452,7 +476,42 @@ export function AutoBpmPanel({ currentWidth, bpmPresets, onStatus }: Props) {
             <GlassButton size="sm" className="h-[24px] shrink-0 btn-label" onClick={() => void resetLearning()}>{t("清空")}</GlassButton>
           </div>
         </GlassCard>
-      </div>
+        </div>
+      ) : (
+        <GlassCard className="mt-1.5 flex min-h-0 flex-1 flex-col p-3">
+          <div className="flex items-baseline gap-2">
+            <span className="shell-eyebrow shrink-0 whitespace-nowrap font-bold uppercase tracking-[0.13em] text-[color:var(--accent)]">{t("当前取值")}</span>
+            <h2 className="shrink-0 text-[13px] font-bold">{t("基础信息")}</h2>
+            <span className="ml-auto shrink-0 text-[10px] text-[color:var(--tx-3)]">
+              {snapshot?.enabled ? t("已启用") : t("未启用")}
+            </span>
+          </div>
+
+          <div className="mt-auto flex items-baseline gap-1.5">
+            <span className="text-[26px] font-bold leading-none tabular-nums text-[color:var(--accent)]">
+              {snapshot?.bpm ?? "--"}
+            </span>
+            <span className="text-[10px] font-bold text-[color:var(--tx-2)]">BPM</span>
+            <span className="mx-1 text-[15px] leading-none text-[color:var(--tx-3)]">→</span>
+            <span className="text-[26px] font-bold leading-none tabular-nums">{snapshot?.width ?? currentWidth}</span>
+            <span className="text-[10px] font-bold text-[color:var(--tx-2)]">px</span>
+            <span className="ml-auto min-w-0 shrink-0 truncate text-[10px] text-[color:var(--tx-3)]">{sourceLabel}</span>
+          </div>
+
+          <p className="mt-2.5 text-[11px] leading-relaxed text-[color:var(--tx-2)]">
+            {t("宽度按悬浮条里以此曲速命名的预设取值；没有对应预设时，用你手动调过的宽度与学习曲线补上。")}
+          </p>
+
+          <ol className="mt-2 flex flex-col gap-1 text-[10px] leading-snug text-[color:var(--tx-2)]">
+            <li>{t("① 把常用曲速建成预设，名称写成「128bpm」这样即可。")}</li>
+            <li>{t("② 打开上面的开关或按 F4，进入对局后自动套用宽度，曲目结束收回 20 px。")}</li>
+          </ol>
+
+          <p className="mt-auto pt-2 text-[10px] leading-snug text-[color:var(--tx-3)]">
+            {t("识别位置由程序自动定位；需要调整识别位置、锚点或查看学习样本时，切换到大师模式。")}
+          </p>
+        </GlassCard>
+      )}
     </>
   );
 }

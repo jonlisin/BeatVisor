@@ -56,6 +56,14 @@ export type CloseBehavior = "quit" | "tray";
 export type ShortcutBindings = Record<ShortcutAction, string>;
 
 /**
+ * How much of the automatic-width page is shown.
+ *
+ * `novice` keeps only what a player needs mid-song — the tempo the game printed and
+ * the width it is holding; `master` adds the strips, the anchors and the samples.
+ */
+export type AutoPanelMode = "novice" | "master";
+
+/**
  * A settings push sent to the other windows.
  *
  * `width` is always the width the player chose. When the tempo reader is holding
@@ -94,6 +102,8 @@ export type Settings = {
   miniToolbarAutoShowOnMinimize: boolean;
   /** Dim the mini toolbar back after a few seconds without an interaction. */
   miniToolbarIdleTimeout: boolean;
+  /** Novice keeps the automatic-width page to the reading and the width; master shows the rest. */
+  autoPanelMode: AutoPanelMode;
   /** Interface language: follow the system, Simplified Chinese, Traditional Chinese or English. */
   language: LanguageMode;
   /** Light, dark or follow the system; applies to the main window and the mini toolbar. */
@@ -149,6 +159,8 @@ export const defaults: Settings = {
   // The toolbar dims back after a few quiet seconds; players who keep reading it
   // between songs can switch that off.
   miniToolbarIdleTimeout: true,
+  // A newcomer opens the automatic-width page to two numbers, not to a chart.
+  autoPanelMode: "novice",
   language: "system",
   theme: "system",
   settingsVersion: 2,
@@ -337,6 +349,7 @@ export function normalizeSettings(value: unknown): Settings {
     miniToolbarIdleTimeout: typeof parsed.miniToolbarIdleTimeout === "boolean"
       ? parsed.miniToolbarIdleTimeout
       : defaults.miniToolbarIdleTimeout,
+    autoPanelMode: parsed.autoPanelMode === "master" ? "master" : "novice",
     language: isLanguageMode(parsed.language) ? parsed.language : defaults.language,
     theme: parsed.theme === "light" || parsed.theme === "dark" ? parsed.theme : defaults.theme,
   };
