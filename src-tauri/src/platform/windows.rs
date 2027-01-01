@@ -235,15 +235,19 @@ unsafe extern "system" fn keyboard_hook(code: i32, message: usize, data: isize) 
     };
     if should_consume {
         if let Ok(mut interaction) = state.interaction.lock() {
-            let old_width = interaction.width;
+            // The first arrow after the reader moved the shade has to step from the
+            // width that is really on screen, otherwise 194 px would jump to 21 and
+            // look like the key did nothing.
+            let old_width = interaction.displayed_width;
             // All four arrows widen or narrow the shades: up and right longer, down
             // and left shorter. Height is set on the Appearance page only.
             match vk {
-                0x26 | 0x27 => interaction.width = interaction.width.saturating_add(1).min(500),
-                0x25 | 0x28 => interaction.width = interaction.width.saturating_sub(1).max(20),
+                0x26 | 0x27 => interaction.displayed_width = old_width.saturating_add(1).min(500),
+                0x25 | 0x28 => interaction.displayed_width = old_width.saturating_sub(1).max(20),
                 _ => {}
             }
-            if old_width != interaction.width {
+            if old_width != interaction.displayed_width {
+                interaction.width = interaction.displayed_width;
                 crate::state::touch_activity(state.as_ref());
                 HOOK_ADJUSTED.store(true, std::sync::atomic::Ordering::SeqCst);
             }
@@ -789,7 +793,10 @@ fn mask_side(
         return None;
     }
     let midpoint = bounds.left + (bounds.right - bounds.left) / 2;
-    let width = (settings.width as f32 * settings.scale_factor) as i32;
+    // The hit area follows the width on screen, which is the reader's value while it
+    // holds the shade: gating clicks by the player's own width made the wide shade
+    // unclickable and left only its first 20 px reachable.
+    let width = (settings.displayed_width as f32 * settings.scale_factor) as i32;
     if point.x >= bounds.left && point.x < midpoint && point.x < bounds.left + width {
         Some("left")
     } else if point.x >= midpoint && point.x <= bounds.right && point.x > bounds.right - width {

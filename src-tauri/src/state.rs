@@ -54,7 +54,12 @@ pub struct AppState {
 
 #[derive(Clone, Copy)]
 pub struct InteractionSettings {
+    /// The width the player owns, and the one that is written to the settings file.
     pub width: u32,
+    /// The width the shade is actually drawn at. It differs from `width` while the
+    /// tempo reader holds the shade: the click-through test and the arrow-key step
+    /// both have to start from what the player can see, not from their own width.
+    pub displayed_width: u32,
     pub height: u32,
     pub position: f32,
     pub scale_factor: f32,
@@ -143,6 +148,7 @@ impl AppState {
             target: Mutex::new(default_target),
             interaction: Mutex::new(InteractionSettings {
                 width: 200,
+                displayed_width: 200,
                 height: 200,
                 position: 68.7,
                 scale_factor: 1.0,

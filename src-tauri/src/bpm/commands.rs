@@ -385,8 +385,15 @@ pub fn auto_note_manual(state: State<'_, Arc<AppState>>, width: u32) -> Result<(
 /// away from the reader: it only says where the shade currently sits.
 #[tauri::command]
 pub fn auto_note_shade(state: State<'_, Arc<AppState>>, width: u32) -> Result<(), String> {
-    let mut guard = state.auto.lock().map_err(|error| error.to_string())?;
-    guard.note_shade(width);
+    {
+        let mut guard = state.auto.lock().map_err(|error| error.to_string())?;
+        guard.note_shade(width);
+    }
+    // The width the reader just applied is the one now on screen, so it is also the
+    // one the mouse can hit and the arrows must step from.
+    if let Ok(mut interaction) = state.interaction.lock() {
+        interaction.displayed_width = width;
+    }
     Ok(())
 }
 

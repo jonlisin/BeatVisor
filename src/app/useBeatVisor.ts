@@ -183,6 +183,10 @@ export function useBeatVisor() {
         position: value.position,
         locked: value.locked,
         shortcutsEnabled: value.shortcutsEnabled,
+        // The backend keeps the player's width for the settings file, but the shade
+        // on screen is the reader's: it needs to know which of the two the mouse and
+        // the arrow keys should follow.
+        autoOwnsWidth: autoOwnsWidth.current,
       }).catch((error: unknown) => {
         console.error(t("同步交互设置失败："), error);
       });
