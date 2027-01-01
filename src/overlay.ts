@@ -23,7 +23,75 @@ const settings = store.settings;
 document.body.classList.add("overlay-mode");
 root.classList.add("overlay-mode");
 
-void store.load();
+// --- Width easing ------------------------------------------------------------
+// The reader's widths arrive as single jumps — a song's tempo lands at once and a
+// finished song pulls the shade back to its shortest — and a jump reads as a
+// glitch on a shade that sits over the game for minutes. The easing happens here
+// rather than in the settings window because this window is the one the game does
+// not cover: its animation frames keep running while the other window's are
+// throttled, which is exactly why the jump used to survive the trip to the screen.
+let drawnWidth = settings.width;
+let easeFrame: number | null = null;
+// The system-wide "reduce motion" switch outranks the effect: a player who turned
+// animation off gets the width change without movement.
+const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+
+const drawWidth = (width: number) => {
+  root.style.setProperty("--mask-width", `${width}px`);
+};
+
+const cancelWidthEase = () => {
+  if (easeFrame !== null) {
+    cancelAnimationFrame(easeFrame);
+    easeFrame = null;
+  }
+};
+
+/** Report the width on screen, without motion, and stop any ease in flight. */
+const settleWidth = (width: number) => {
+  cancelWidthEase();
+  drawnWidth = width;
+  drawWidth(width);
+};
+
+/**
+ * Glide to a width instead of landing on it.
+ *
+ * Longer moves take proportionally longer, up to a ceiling: a 180 px retraction and
+ * a 12 px correction should not take the same time, and neither should drag behind
+ * the music. A new target always starts from where the shade really is, so two
+ * songs in quick succession do not fight.
+ */
+const easeWidthTo = (target: number) => {
+  cancelWidthEase();
+  const from = drawnWidth;
+  if (Math.abs(target - from) < 3 || reducedMotion.matches) {
+    settleWidth(target);
+    return;
+  }
+  const duration = Math.min(420, 200 + Math.abs(target - from) * 0.8);
+  const started = performance.now();
+  const step = () => {
+    const progress = Math.min(1, (performance.now() - started) / duration);
+    if (progress >= 1) {
+      // Land on the exact width rather than a rounded frame of it.
+      easeFrame = null;
+      settleWidth(target);
+      return;
+    }
+    // Ease-in-out: starting and ending slowly is what makes a shade look like it is
+    // settling into place instead of being yanked.
+    const eased = progress < 0.5
+      ? 4 * progress ** 3
+      : 1 - (-2 * progress + 2) ** 3 / 2;
+    drawnWidth = Math.round(from + (target - from) * eased);
+    drawWidth(drawnWidth);
+    easeFrame = requestAnimationFrame(step);
+  };
+  easeFrame = requestAnimationFrame(step);
+};
+
+void store.load().then(() => settleWidth(store.shadeWidth()));
 
 // --- Scale factor sync -------------------------------------------------------
 const syncOverlayScaleFactor = (scaleFactor: number) => {
@@ -86,6 +154,11 @@ for (const mask of document.querySelectorAll<HTMLElement>(".screen-overlay .shad
     });
     reportMaskDragging(true);
 
+    // A hand on the edge outranks anything in flight: the ease stops where it is and
+    // the drag takes over from the width that is really on screen.
+    cancelWidthEase();
+    settings.width = drawnWidth;
+
     const pointerId = event.pointerId;
     const startX = event.clientX;
     const startWidth = settings.width;
@@ -99,7 +172,7 @@ for (const mask of document.querySelectorAll<HTMLElement>(".screen-overlay .shad
       const width = pendingWidth;
       pendingWidth = null;
       settings.width = width;
-      root.style.setProperty("--mask-width", `${width}px`);
+      settleWidth(width);
       if (isTauri) emitTauri(events.maskWidthDragged, { side, width }).catch((error: unknown) => {
         console.error("同步挡板宽度失败：", error);
       });
@@ -146,6 +219,7 @@ for (const mask of document.querySelectorAll<HTMLElement>(".screen-overlay .shad
 // --- Cross-window event listeners --------------------------------------------
 if (isTauri) {
   void listenTauri<SettingsPush>(events.settings, (payload) => {
+    const previous = drawnWidth;
     Object.assign(settings, payload);
     // The reader's live width arrives beside the settings: the shade draws it, and
     // because this window keeps it as the current width, an edge drag starts from
@@ -153,6 +227,15 @@ if (isTauri) {
     if (typeof payload.autoWidth === "number") settings.width = clampMaskWidth(payload.autoWidth);
     delete (settings as { autoWidth?: number }).autoWidth;
     applySettingsToRoot(settings);
+    if (payload.easeWidth) {
+      // Put the shade back where it really is before gliding, so the target does not
+      // paint for a frame first and turn the ease into a small hop.
+      drawnWidth = previous;
+      drawWidth(previous);
+      easeWidthTo(settings.width);
+    } else {
+      settleWidth(settings.width);
+    }
   });
 
   // Arrow-key nudges originate in the backend. Applying them here as well keeps
@@ -164,6 +247,8 @@ if (isTauri) {
       height: payload.height,
     });
     applySettingsToRoot(settings);
+    // Arrow-key nudges are one pixel at a time and have to feel immediate.
+    settleWidth(settings.width);
   });
 
   void listenTauri<string | null>(events.maskSelected, (payload) => {

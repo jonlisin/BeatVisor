@@ -62,8 +62,12 @@ export type ShortcutBindings = Record<ShortcutAction, string>;
  * the shade, the width it is showing travels beside it in `autoWidth`: the windows
  * draw that one, but never store it, so a width applied for one song can not come
  * back as the player's own after the match.
+ *
+ * `easeWidth` asks the shade window to glide to the new width instead of jumping:
+ * the reader's widths arrive as single leaps — a song's tempo, the retraction when
+ * it ends — and only that window is animating while the game covers the others.
  */
-export type SettingsPush = Settings & { autoWidth?: number };
+export type SettingsPush = Settings & { autoWidth?: number; easeWidth?: boolean };
 
 export type Settings = {
   height: number;

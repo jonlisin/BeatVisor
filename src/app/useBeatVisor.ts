@@ -81,6 +81,9 @@ export function useBeatVisor() {
   // Easing frames stop arriving while the window is occluded by the game, so a
   // timer writes the target width regardless of the animation frame.
   const autoFinish = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Set for the one broadcast that carries a width the reader chose, so the shade
+  // window glides to it; the player's own changes are sent without it.
+  const easeNextWidth = useRef(false);
   // The width the player last set themselves. While the reader owns the shade the
   // settings file keeps this value, so an automatic width never becomes their own.
   const userWidth = useRef(settings.width);
@@ -115,9 +118,13 @@ export function useBeatVisor() {
     // A width the reader is holding is a runtime state, not a preference. It rides
     // along as `autoWidth` while `width` keeps the player's own value, so the other
     // windows can draw the shade at the tempo width without ever saving it back.
+    // `easeWidth` travels with the reader's own jumps only: the shade window glides,
+    // everything the player drags lands at once.
+    const ease = easeNextWidth.current ? { easeWidth: true } : {};
+    easeNextWidth.current = false;
     const payload: SettingsPush = autoOwnsWidth.current
-      ? { ...value, width: clampMaskWidth(userWidth.current), autoWidth: value.width }
-      : value;
+      ? { ...value, width: clampMaskWidth(userWidth.current), autoWidth: value.width, ...ease }
+      : { ...value, ...ease };
     emitTauri(events.settings, payload).catch((error: unknown) => {
       console.error(t("同步设置失败："), error);
     });
@@ -235,13 +242,17 @@ export function useBeatVisor() {
   /**
    * Move the shade to the width the BPM reader asked for.
    *
-   * Stepped over ~200 ms instead of jumping: a tempo change arrives between songs,
-   * but a snap would still read as a glitch. The value is applied transiently —
-   * it is a runtime state, not something to persist over the player's own width.
+   * The glide itself happens in the shade window: this one is the window the game
+   * covers, so its animation frames are throttled or stopped at exactly the moment a
+   * width is applied mid-match — the jump used to be the only thing that survived
+   * the trip to the screen. One target is sent, marked for easing, and the shade
+   * window glides to it from wherever it currently sits.
+   *
+   * The value is applied transiently — a tempo width is a runtime state, not
+   * something to persist over the player's own width.
    */
   const applyAutoWidth = useCallback((target: number) => {
     const to = clampMaskWidth(target);
-    const from = settingsRef.current.width;
     if (autoAnimation.current !== null) {
       cancelAnimationFrame(autoAnimation.current);
       autoAnimation.current = null;
@@ -250,51 +261,21 @@ export function useBeatVisor() {
       clearTimeout(autoFinish.current);
       autoFinish.current = null;
     }
-    autoOwnsWidth.current = true;
-    // The game runs in front of this window, so easing frames are throttled or
-    // stopped entirely once it covers us. The target is therefore written on a
-    // timer as well, and immediately when the window is already hidden: a width
-    // frozen half-way would otherwise stay there for the rest of the match.
-    const settle = () => {
-      if (autoAnimation.current !== null) {
-        cancelAnimationFrame(autoAnimation.current);
-        autoAnimation.current = null;
-      }
-      if (autoFinish.current !== null) {
-        clearTimeout(autoFinish.current);
-        autoFinish.current = null;
-      }
-      // Sent even when the value already matches: the other windows read the width
-      // from these broadcasts, and a rate-limited frame may have been dropped, so
-      // the last value has to go out unconditionally.
-      update({ width: to }, false, true);
-      autoApplying.current = false;
-      // Report where the shade really sits, so the reader can tell a width it
-      // already applied from one that never made it to the screen.
-      if (isTauri) {
-        void invokeTauri(commands.autoNoteShade, { width: to }).catch((error: unknown) =>
-          console.error(t("同步挡板宽度失败："), error),
-        );
-      }
-    };
     autoApplying.current = true;
-    if (to === from || document.visibilityState === "hidden") {
-      settle();
-      return;
+    autoOwnsWidth.current = true;
+    easeNextWidth.current = true;
+    // Sent even when the value already matches: the other windows read the width
+    // from these broadcasts, and a rate-limited frame may have been dropped, so the
+    // last value has to go out unconditionally.
+    update({ width: to }, false, true);
+    autoApplying.current = false;
+    // Report where the shade is heading, so the reader can tell a width it already
+    // applied from one that never made it to the screen.
+    if (isTauri) {
+      void invokeTauri(commands.autoNoteShade, { width: to }).catch((error: unknown) =>
+        console.error(t("同步挡板宽度失败："), error),
+      );
     }
-    const started = performance.now();
-    const step = () => {
-      const progress = Math.min(1, (performance.now() - started) / 200);
-      const eased = 1 - (1 - progress) ** 3;
-      if (progress < 1) {
-        update({ width: Math.round(from + (to - from) * eased) }, false);
-        autoAnimation.current = requestAnimationFrame(step);
-      } else {
-        settle();
-      }
-    };
-    autoAnimation.current = requestAnimationFrame(step);
-    autoFinish.current = setTimeout(settle, 260);
   }, [update]);
 
   /**
@@ -302,9 +283,8 @@ export function useBeatVisor() {
    *
    * Unlike a tempo width, this one is kept: the match has ended, and the player
    * wants the next launch to start from the shortest width as well. It therefore
-   * goes through `update`, which records it as their own width and writes it to
-   * the settings file — the easing of a tempo width is cancelled first so no
-   * intermediate frame can land on top of it.
+   * goes through `update`, which records it as their own width and writes it to the
+   * settings file — marked for easing, so the shade glides back instead of snapping.
    */
   const retractShade = useCallback(() => {
     if (autoAnimation.current !== null) {
@@ -316,6 +296,7 @@ export function useBeatVisor() {
       autoFinish.current = null;
     }
     autoApplying.current = false;
+    easeNextWidth.current = true;
     update({ width: MASK_WIDTH_MIN });
   }, [update]);
 
