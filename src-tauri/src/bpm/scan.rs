@@ -42,6 +42,10 @@ pub struct Found {
 /// the client height where the band starts.
 const PROBE_TOP: f32 = 0.56;
 
+/// How long the two looks at one candidate are kept apart: long enough for the game
+/// to repaint, short enough that starting a match stays ahead of the first beat.
+const SECOND_LOOK: Duration = Duration::from_millis(130);
+
 /// The two readouts a running match prints, as fractions of the client area.
 ///
 /// Both were measured on the game's own 1024 × 768 client: the countdown banner
@@ -135,6 +139,36 @@ fn picker_tempo(picker: StripRect) -> Option<u32> {
     ocr::anchored_tempo(&frame).bpm
 }
 
+/// The tempo the countdown banner states, or `None` when the box holds the song
+/// list's own row instead.
+fn banner_tempo(frame: &capture::Frame, scale: u32, picker_bpm: Option<u32>) -> Option<u32> {
+    let text = ocr::recognize(frame, scale).ok()?;
+    let bpm = super::parse::parse_bpm(&text)?;
+    if reads_picker_row(&text) || picker_bpm == Some(bpm) {
+        return None;
+    }
+    Some(bpm)
+}
+
+/// The tempo on one band crop, skipping the room's own row.
+fn band_tempo(
+    picture: &capture::Frame,
+    crop: (u32, u32, u32, u32, u32),
+    picker_bpm: Option<u32>,
+) -> Option<u32> {
+    let (x, y, width, height, scale) = crop;
+    let region = picture.crop(x, y, width, height)?;
+    let found = ocr::tempo_boxes(&region, scale, true).ok()?;
+    found.into_iter().find_map(|entry| {
+        let bpm = entry.bpm?;
+        if reads_picker_row(&entry.text) || picker_bpm == Some(bpm) {
+            None
+        } else {
+            Some(bpm)
+        }
+    })
+}
+
 /// Look for evidence that the match is on, once, without touching the stored boxes.
 ///
 /// Used while a width is held back in the song list: leaving the room blanks the
@@ -143,6 +177,11 @@ fn picker_tempo(picker: StripRect) -> Option<u32> {
 /// the corner line — and the running song clock are the evidence that the match has
 /// begun. `picker` is the stored song-list box: a tempo read where that row still is
 /// belongs to the room, however confidently it was read.
+///
+/// Every tempo candidate is read twice from the same pixels a blink apart, so one
+/// frame caught mid-animation cannot start a match — the double look costs a tenth
+/// of a second here instead of a whole tick in the caller, which is what used to
+/// put the width several seconds behind the first beat.
 pub fn probe(
     target: isize,
     deadline: Duration,
@@ -162,24 +201,33 @@ pub fn probe(
 
     // The banner is the largest tempo the game prints, so its own box is read
     // first: cheaper than sweeping the band and far more faithful to the text.
-    let (left, top, width, height) = strip(
-        origin,
-        (client_width, client_height),
-        BANNER_BOX,
-    );
-    if let Ok(frame) = capture::capture(left, top, width, height) {
+    let (banner_left, banner_top, banner_width, banner_height) =
+        strip(origin, (client_width, client_height), BANNER_BOX);
+    if let Ok(frame) = capture::capture(banner_left, banner_top, banner_width, banner_height) {
         if frame.mean_luma() >= 4.0 {
             for scale in [2u32, 3] {
-                if let Ok(text) = ocr::recognize(&frame, scale) {
-                    if let Some(bpm) = super::parse::parse_bpm(&text) {
-                        if !reads_picker_row(&text) && picker_bpm != Some(bpm) {
-                            return Ok(Evidence {
-                                bpm: Some(bpm),
-                                clock: None,
-                            });
-                        }
-                    }
+                let Some(bpm) = banner_tempo(&frame, scale, picker_bpm) else {
+                    continue;
+                };
+                std::thread::sleep(SECOND_LOOK);
+                let again = capture::capture(
+                    banner_left,
+                    banner_top,
+                    banner_width,
+                    banner_height,
+                )
+                .ok()
+                .filter(|again| again.mean_luma() >= 4.0)
+                .and_then(|again| banner_tempo(&again, scale, picker_bpm));
+                if again == Some(bpm) {
+                    return Ok(Evidence {
+                        bpm: Some(bpm),
+                        clock: None,
+                    });
                 }
+                // The frame disagreed with itself: a repaint, not a banner. The band
+                // sweep below still gets its chance.
+                break;
             }
         }
     }
@@ -189,10 +237,10 @@ pub fn probe(
         evidence.clock = Some(seconds);
     }
 
-    let top = (client_height as f32 * PROBE_TOP) as i32;
-    let band_height = (client_height - top).max(48) as u32;
+    let band_top = (client_height as f32 * PROBE_TOP) as i32;
+    let band_height = (client_height - band_top).max(48) as u32;
     let picture =
-        capture::capture(origin.0, origin.1 + top, client_width as u32, band_height)?;
+        capture::capture(origin.0, origin.1 + band_top, client_width as u32, band_height)?;
     if picture.mean_luma() < 4.0 {
         return Err("截图全黑：游戏可能处于独占全屏".to_string());
     }
@@ -205,28 +253,20 @@ pub fn probe(
         (0, 0, half, band_height, 3),
         (half, 0, client_width as u32 - half, band_height, 3),
     ];
-    for (x, y, width, height, scale) in crops {
+    for crop in crops {
         if started.elapsed() > deadline {
             break;
         }
-        let Some(region) = picture.crop(x, y, width, height) else {
+        let Some(bpm) = band_tempo(&picture, crop, picker_bpm) else {
             continue;
         };
-        let Ok(found) = ocr::tempo_boxes(&region, scale, true) else {
-            continue;
-        };
-        // A tempo on a line that carries the room's own menu label or level word is
-        // the song row, not the playfield, and the same number coming back from the
-        // stored row settles it even when the words were lost.
-        let candidate = found.into_iter().find_map(|entry| {
-            let bpm = entry.bpm?;
-            if reads_picker_row(&entry.text) || picker_bpm == Some(bpm) {
-                None
-            } else {
-                Some(bpm)
-            }
-        });
-        if let Some(bpm) = candidate {
+        // The same pixels, a blink later, have to say the same thing.
+        std::thread::sleep(SECOND_LOOK);
+        let again = capture::capture(origin.0, origin.1 + band_top, client_width as u32, band_height)
+            .ok()
+            .filter(|again| again.mean_luma() >= 4.0)
+            .filter(|again| band_tempo(again, crop, picker_bpm) == Some(bpm));
+        if again.is_some() {
             return Ok(Evidence {
                 bpm: Some(bpm),
                 clock: evidence.clock,

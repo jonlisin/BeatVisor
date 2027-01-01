@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use tauri::{AppHandle, Emitter};
 
@@ -40,11 +40,6 @@ const PROBE_GIVE_UP: u32 = 20;
 const PROBE_EVERY: u32 = 3;
 /// Budget for one look at the playfield: the banner is large, the corner line small.
 const PROBE_DEADLINE: Duration = Duration::from_millis(900);
-/// How long a tempo read on the playfield stands as a vote for the match having
-/// begun. Two looks, one cadence apart, have to agree before a tempo alone starts
-/// the play phase: a single frame is enough for the room's own song row to slip
-/// through the band.
-const START_VOTE_WINDOW: Duration = Duration::from_millis(2400);
 /// The song clock counts in seconds, so half the ordinary cadence is enough to
 /// catch it reaching zero within a second of the song ending.
 const CLOCK_EVERY: u64 = 2;
@@ -56,10 +51,6 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
         ocr::ensure_com();
         let mut last_error: Option<String> = None;
         let mut tick: u64 = 0;
-        // A tempo read on the playfield that has not been seen twice yet, with the
-        // moment it was first read. Cleared as soon as the song list reads again:
-        // the room is still up, so nothing there can be a banner.
-        let mut start_vote: Option<(u32, Instant)> = None;
 
         loop {
             thread::sleep(TICK);
@@ -164,11 +155,7 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
             // keeps carrying the tempo after that.
             let mut started = false;
             let mut banner_bpm: Option<u32> = None;
-            if read.is_ok() {
-                // The song list answered, so the room is still up: nothing the
-                // playfield showed a moment ago was a banner.
-                start_vote = None;
-            } else if !playing {
+            if !playing && read.is_err() {
                 let probe_now = state
                     .auto
                     .lock()
@@ -196,30 +183,15 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
                                 height,
                                 relative: true,
                             });
+                        // The probe reads every candidate twice itself, so one hit is
+                        // already worth acting on; making it wait another tick was what
+                        // put the width seconds behind the first beat.
                         if let Ok(evidence) = scan::probe(handle, PROBE_DEADLINE, picker) {
                             banner_bpm = evidence.bpm;
-                            // A clock still counting down is a statement only a
-                            // running match makes, so it stands on its own. A tempo
-                            // alone can be the room's own row showing through a
-                            // blink, so it has to come back on the next look.
-                            let clock_running = evidence
-                                .clock
-                                .is_some_and(|seconds| seconds > FINISH_SECONDS);
-                            match evidence.bpm {
-                                Some(bpm) => {
-                                    let confirmed = start_vote.is_some_and(|(voted, at)| {
-                                        voted == bpm && at.elapsed() <= START_VOTE_WINDOW
-                                    });
-                                    if !confirmed {
-                                        start_vote = Some((bpm, Instant::now()));
-                                    }
-                                    started = clock_running || confirmed;
-                                }
-                                None => {
-                                    start_vote = None;
-                                    started = clock_running;
-                                }
-                            }
+                            started = evidence.bpm.is_some()
+                                || evidence
+                                    .clock
+                                    .is_some_and(|seconds| seconds > FINISH_SECONDS);
                         }
                     }
                 }
