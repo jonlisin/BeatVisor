@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use super::capture;
 use super::model::{RegionProfile, REGION_SLOTS};
 use super::ocr;
+use super::StripRect;
 use crate::platform;
 
 /// A little slack around the recognized line, so a moving highlight stays inside.
@@ -95,14 +96,59 @@ pub fn clock(target: isize) -> Result<Option<u32>, String> {
     Ok(super::parse::parse_clock(&text))
 }
 
+/// Whether a recognized line is the room's own song row rather than the playfield's.
+///
+/// The room prints `选择歌曲：Lv.6 130 bpm PENTAGON …` along the very bottom of the
+/// picture — inside the same band, and at nearly the same height, as the countdown
+/// banner `ATB 138 BPM`. The row always carries either the menu label or a level
+/// token in front of the tempo, while the banner never does, so the words on the
+/// line tell the two apart without depending on where they happen to sit.
+fn reads_picker_row(text: &str) -> bool {
+    if text.contains("选择歌曲") || text.contains("選擇歌曲") {
+        return true;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    for index in 0..chars.len().saturating_sub(1) {
+        let first = chars[index].to_ascii_lowercase();
+        let second = chars[index + 1].to_ascii_lowercase();
+        // The tinted row loses the level word's shape, so `Lv.6` comes back as
+        // `Lv.6`, `LV.6` or `Ly.3`; all three spellings are the room's.
+        if first != 'l' || (second != 'v' && second != 'y') {
+            continue;
+        }
+        let rest: String = chars[index + 2..].iter().take(3).collect();
+        let rest = rest.trim_start_matches(['.', ':', ' ']);
+        if rest.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Read the stored song-list row once more, to see whether the tempo the playfield
+/// band shows is really that row shining through a blink.
+fn picker_tempo(picker: StripRect) -> Option<u32> {
+    let frame = capture::capture(picker.left, picker.top, picker.width, picker.height).ok()?;
+    if frame.mean_luma() < 4.0 {
+        return None;
+    }
+    ocr::anchored_tempo(&frame).bpm
+}
+
 /// Look for evidence that the match is on, once, without touching the stored boxes.
 ///
 /// Used while a width is held back in the song list: leaving the room blanks the
 /// list exactly like starting a song does, so a run of missed reads proves nothing.
 /// The tempo the game prints on the playfield — the big countdown banner first, then
 /// the corner line — and the running song clock are the evidence that the match has
-/// begun.
-pub fn probe(target: isize, deadline: Duration) -> Result<Evidence, String> {
+/// begun. `picker` is the stored song-list box: a tempo read where that row still is
+/// belongs to the room, however confidently it was read.
+pub fn probe(
+    target: isize,
+    deadline: Duration,
+    picker: Option<StripRect>,
+) -> Result<Evidence, String> {
+    let picker_bpm = picker.and_then(picker_tempo);
     let origin = platform::client_origin(target)
         .ok_or_else(|| "游戏窗口已最小化或不可见".to_string())?;
     let (client_width, client_height) = platform::client_size(target)
@@ -126,10 +172,12 @@ pub fn probe(target: isize, deadline: Duration) -> Result<Evidence, String> {
             for scale in [2u32, 3] {
                 if let Ok(text) = ocr::recognize(&frame, scale) {
                     if let Some(bpm) = super::parse::parse_bpm(&text) {
-                        return Ok(Evidence {
-                            bpm: Some(bpm),
-                            clock: None,
-                        });
+                        if !reads_picker_row(&text) && picker_bpm != Some(bpm) {
+                            return Ok(Evidence {
+                                bpm: Some(bpm),
+                                clock: None,
+                            });
+                        }
                     }
                 }
             }
@@ -167,7 +215,18 @@ pub fn probe(target: isize, deadline: Duration) -> Result<Evidence, String> {
         let Ok(found) = ocr::tempo_boxes(&region, scale, true) else {
             continue;
         };
-        if let Some(bpm) = found.into_iter().find_map(|entry| entry.bpm) {
+        // A tempo on a line that carries the room's own menu label or level word is
+        // the song row, not the playfield, and the same number coming back from the
+        // stored row settles it even when the words were lost.
+        let candidate = found.into_iter().find_map(|entry| {
+            let bpm = entry.bpm?;
+            if reads_picker_row(&entry.text) || picker_bpm == Some(bpm) {
+                None
+            } else {
+                Some(bpm)
+            }
+        });
+        if let Some(bpm) = candidate {
             return Ok(Evidence {
                 bpm: Some(bpm),
                 clock: evidence.clock,
@@ -301,6 +360,7 @@ fn collect(
 }
 
 fn merge(boxes: &mut Vec<(i32, i32, u32, u32, Option<u32>)>, hit: (i32, i32, u32, u32, Option<u32>)) {
+
     for existing in boxes.iter_mut() {
         let overlap_x = (existing.0 + existing.2 as i32).min(hit.0 + hit.2 as i32) - existing.0.max(hit.0);
         let overlap_y = (existing.1 + existing.3 as i32).min(hit.1 + hit.3 as i32) - existing.1.max(hit.1);
@@ -320,5 +380,34 @@ fn merge(boxes: &mut Vec<(i32, i32, u32, u32, Option<u32>)>, hit: (i32, i32, u32
         }
     }
     boxes.push(hit);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reads_picker_row;
+
+    #[test]
+    fn the_rooms_song_row_is_not_the_banner() {
+        // The room prints this row in the same band as the countdown banner.
+        assert!(reads_picker_row("选择歌曲： Lv.4 130 bpm PENTAGON Do or Not"));
+        assert!(reads_picker_row("選擇歌曲： Lv.6 144 bpm"));
+        // The tinted 11 px row loses the level word's shape.
+        assert!(reads_picker_row("Ly.3 128 bpm 的"));
+        assert!(reads_picker_row("LV 7 155 bpm"));
+        assert!(reads_picker_row("Lv6 140 bpm"));
+        // A fragment where only the level survived still counts.
+        assert!(reads_picker_row("Lv.6"));
+    }
+
+    #[test]
+    fn the_banner_and_song_titles_are_believed() {
+        assert!(!reads_picker_row("ATB  138 BPM"));
+        assert!(!reads_picker_row("Ecstasy (Morten Granau Remix)"));
+        // A title that happens to carry the letters is not a level token: no digit
+        // follows, so it stays a candidate.
+        assert!(!reads_picker_row("Love Mode BPM 190"));
+        assert!(!reads_picker_row("Only You 128 bpm"));
+        assert!(!reads_picker_row("138 BPM"));
+    }
 }
 

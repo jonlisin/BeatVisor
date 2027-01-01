@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter};
 
@@ -22,8 +22,8 @@ use crate::state::AppState;
 use crate::store;
 
 use super::{
-    Action, AutoState, FINISH_SECONDS, MATCH_START_MISSES, PRESETS_NEEDED, Reading, Scene,
-    StripRect, bpm_preset_count, calibrate_once, capture, ocr, resolve_width, scan,
+    Action, AutoState, FINISH_SECONDS, MATCH_START_MISSES, PRESETS_NEEDED, PlayExit, Reading,
+    Scene, StripRect, bpm_preset_count, calibrate_once, capture, ocr, resolve_width, scan,
 };
 
 const TICK: Duration = Duration::from_millis(400);
@@ -40,6 +40,11 @@ const PROBE_GIVE_UP: u32 = 20;
 const PROBE_EVERY: u32 = 3;
 /// Budget for one look at the playfield: the banner is large, the corner line small.
 const PROBE_DEADLINE: Duration = Duration::from_millis(900);
+/// How long a tempo read on the playfield stands as a vote for the match having
+/// begun. Two looks, one cadence apart, have to agree before a tempo alone starts
+/// the play phase: a single frame is enough for the room's own song row to slip
+/// through the band.
+const START_VOTE_WINDOW: Duration = Duration::from_millis(2400);
 /// The song clock counts in seconds, so half the ordinary cadence is enough to
 /// catch it reaching zero within a second of the song ending.
 const CLOCK_EVERY: u64 = 2;
@@ -51,6 +56,10 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
         ocr::ensure_com();
         let mut last_error: Option<String> = None;
         let mut tick: u64 = 0;
+        // A tempo read on the playfield that has not been seen twice yet, with the
+        // moment it was first read. Cleared as soon as the song list reads again:
+        // the room is still up, so nothing there can be a banner.
+        let mut start_vote: Option<(u32, Instant)> = None;
 
         loop {
             thread::sleep(TICK);
@@ -155,7 +164,11 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
             // keeps carrying the tempo after that.
             let mut started = false;
             let mut banner_bpm: Option<u32> = None;
-            if !playing && read.is_err() {
+            if read.is_ok() {
+                // The song list answered, so the room is still up: nothing the
+                // playfield showed a moment ago was a banner.
+                start_vote = None;
+            } else if !playing {
                 let probe_now = state
                     .auto
                     .lock()
@@ -170,14 +183,43 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
                     .unwrap_or(false);
                 if probe_now {
                     if let Some(handle) = target {
-                        if let Ok(evidence) = scan::probe(handle, PROBE_DEADLINE) {
+                        // The stored song-list box goes along: a tempo read where that
+                        // row still is belongs to the room, not to the playfield.
+                        let picker = regions
+                            .first()
+                            .and_then(|profile| AutoState::resolve(profile, target))
+                            .map(|strip| breathing_room(strip, target))
+                            .map(|(left, top, width, height)| StripRect {
+                                left,
+                                top,
+                                width,
+                                height,
+                                relative: true,
+                            });
+                        if let Ok(evidence) = scan::probe(handle, PROBE_DEADLINE, picker) {
                             banner_bpm = evidence.bpm;
-                            // A tempo of its own, or a clock that is plainly still
-                            // counting down: either one means the match has begun.
-                            started = evidence.bpm.is_some()
-                                || evidence
-                                    .clock
-                                    .is_some_and(|seconds| seconds > FINISH_SECONDS);
+                            // A clock still counting down is a statement only a
+                            // running match makes, so it stands on its own. A tempo
+                            // alone can be the room's own row showing through a
+                            // blink, so it has to come back on the next look.
+                            let clock_running = evidence
+                                .clock
+                                .is_some_and(|seconds| seconds > FINISH_SECONDS);
+                            match evidence.bpm {
+                                Some(bpm) => {
+                                    let confirmed = start_vote.is_some_and(|(voted, at)| {
+                                        voted == bpm && at.elapsed() <= START_VOTE_WINDOW
+                                    });
+                                    if !confirmed {
+                                        start_vote = Some((bpm, Instant::now()));
+                                    }
+                                    started = clock_running || confirmed;
+                                }
+                                None => {
+                                    start_vote = None;
+                                    started = clock_running;
+                                }
+                            }
                         }
                     }
                 }
@@ -375,56 +417,26 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
             // counts it down to 00:00, and the shade goes back to its shortest so
             // the result screen and the song list are readable again.
             if let Some(seconds) = clock_now {
-                if let Some(width) = guard.note_clock(seconds) {
-                    let bpm = guard.runtime.bpm.unwrap_or(0);
-                    let source = guard.runtime.source.unwrap_or("curve");
-                    if let Err(error) = app.emit(
-                        "auto-width",
-                        serde_json::json!({
-                            "width": width,
-                            "bpm": bpm,
-                            "source": source,
-                            "retract": true
-                        }),
-                    ) {
-                        eprintln!("Failed to retract the shade: {error}");
+                match guard.note_clock(seconds) {
+                    Some(exit) => {
+                        publish_exit(&app, &guard, exit);
                     }
-                    if let Err(error) = app.emit(
-                        "auto-armed",
-                        serde_json::json!({ "armed": null, "scene": "select", "clock": null }),
-                    ) {
-                        eprintln!("Failed to publish the scene: {error}");
+                    None => {
+                        if let Err(error) = app.emit(
+                            "auto-armed",
+                            serde_json::json!({ "armed": null, "scene": "play", "clock": seconds }),
+                        ) {
+                            eprintln!("Failed to publish the song clock: {error}");
+                        }
                     }
-                } else if let Err(error) = app.emit(
-                    "auto-armed",
-                    serde_json::json!({ "armed": null, "scene": "play", "clock": seconds }),
-                ) {
-                    eprintln!("Failed to publish the song clock: {error}");
                 }
             } else if clock_blank {
                 // The clock has been gone long enough that the song is over without
                 // the game saying so: the shade goes back to its shortest and the
-                // song list, with its strip reader, takes over again.
-                if let Some(width) = guard.note_clock_miss() {
-                    let bpm = guard.runtime.bpm.unwrap_or(0);
-                    let source = guard.runtime.source.unwrap_or("curve");
-                    if let Err(error) = app.emit(
-                        "auto-width",
-                        serde_json::json!({
-                            "width": width,
-                            "bpm": bpm,
-                            "source": source,
-                            "retract": true
-                        }),
-                    ) {
-                        eprintln!("Failed to retract the shade: {error}");
-                    }
-                    if let Err(error) = app.emit(
-                        "auto-armed",
-                        serde_json::json!({ "armed": null, "scene": "select", "clock": null }),
-                    ) {
-                        eprintln!("Failed to publish the scene: {error}");
-                    }
+                // song list, with its strip reader, takes over again. A play phase
+                // that never showed a clock only hands the reader back.
+                if let Some(exit) = guard.note_clock_miss() {
+                    publish_exit(&app, &guard, exit);
                 }
             }
 
@@ -433,6 +445,33 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
             }
         }
     });
+}
+
+/// Publish what the end of the play phase did with the shade: a really finished
+/// song hands the shade back at its shortest, a play phase that turned out to be the
+/// waiting room only hands the reader back.
+fn publish_exit(app: &AppHandle, guard: &AutoState, exit: PlayExit) {
+    if let PlayExit::Retract(width) = exit {
+        let bpm = guard.runtime.bpm.unwrap_or(0);
+        let source = guard.runtime.source.unwrap_or("curve");
+        if let Err(error) = app.emit(
+            "auto-width",
+            serde_json::json!({
+                "width": width,
+                "bpm": bpm,
+                "source": source,
+                "retract": true
+            }),
+        ) {
+            eprintln!("Failed to retract the shade: {error}");
+        }
+    }
+    if let Err(error) = app.emit(
+        "auto-armed",
+        serde_json::json!({ "armed": null, "scene": "select", "clock": null }),
+    ) {
+        eprintln!("Failed to publish the scene: {error}");
+    }
 }
 
 /// Read one strip: the digits in front of the unit first, the whole line as a

@@ -666,6 +666,10 @@ pub struct TempoBox {
     pub width: u32,
     pub height: u32,
     pub bpm: Option<u32>,
+    /// The whole line the box was cut from, so a caller can tell which readout it
+    /// came from: the song list writes `选择歌曲：Lv.6 130 bpm …` in the same band
+    /// of the picture the countdown banner uses.
+    pub text: String,
 }
 
 /// Read the frame and return every line the engine placed, in frame pixels.
@@ -816,6 +820,7 @@ pub fn tempo_boxes(frame: &Frame, scale: u32, full_set: bool) -> Result<Vec<Temp
             width: (right - left).max(1) as u32,
             height: (bottom - top).max(1) as u32,
             bpm,
+            text: line.text,
         });
     }
     Ok(out)

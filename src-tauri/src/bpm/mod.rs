@@ -129,6 +129,16 @@ pub enum Action {
     Hold(u32),
 }
 
+/// What the end of the play phase does with the shade.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayExit {
+    /// The song really ran: hand the shade back at its shortest.
+    Retract(u32),
+    /// The play phase turned out not to be one — no clock ever counted down — so the
+    /// scene goes back to the song list and the shade keeps the width it has.
+    Yield,
+}
+
 /// Runtime-only state: readings, the override clock and the pending sample.
 #[derive(Debug)]
 pub struct AutoRuntime {
@@ -160,6 +170,11 @@ pub struct AutoRuntime {
     /// When the play phase began, so a zero or a blank clock on the loading screen
     /// is not mistaken for the end of a song that has only just started.
     pub play_started: Option<Instant>,
+    /// True once a clock with time still on it has been read in this match. A match
+    /// whose clock has never counted down was never really a match — the room's
+    /// waiting screen has no countdown, and pulling the shade back there would only
+    /// undo the width the song list had just asked for.
+    pub clock_seen: bool,
     /// A tempo read in the song list that has not been believed yet, with how many
     /// reads agree on it.
     pub pending_read: Option<(u32, u8)>,
@@ -185,6 +200,7 @@ impl Default for AutoRuntime {
             clock: None,
             clock_misses: 0,
             play_started: None,
+            clock_seen: false,
             pending_read: None,
         }
     }
@@ -427,6 +443,7 @@ impl AutoState {
         self.runtime.misses = 0;
         self.runtime.clock_misses = 0;
         self.runtime.clock = None;
+        self.runtime.clock_seen = false;
         self.runtime.play_started = Some(Instant::now());
         armed
     }
@@ -472,7 +489,7 @@ impl AutoState {
     /// enough the song is over in a way the game did not write down — the player
     /// pressed `Esc`, the room was left, the result screen came up. The song list
     /// gets the shade back, and with it the strip reader.
-    pub fn note_clock_miss(&mut self) -> Option<u32> {
+    pub fn note_clock_miss(&mut self) -> Option<PlayExit> {
         if self.runtime.scene != Scene::Play || self.play_for() < PLAY_GRACE {
             return None;
         }
@@ -491,9 +508,16 @@ impl AutoState {
     /// result screen and the song list back. A clock seen mid-song only refreshes
     /// what the panel displays: it is not a reason to move a shade the player has
     /// pulled back by hand.
-    pub fn note_clock(&mut self, seconds: u32) -> Option<u32> {
+    ///
+    /// A zero is only believed once this match has shown a clock with time left on
+    /// it: a play phase that never got one is the room's waiting screen, and the
+    /// width the song list asked for stays where it is.
+    pub fn note_clock(&mut self, seconds: u32) -> Option<PlayExit> {
         self.runtime.clock = Some(seconds);
         self.runtime.clock_misses = 0;
+        if seconds > FINISH_SECONDS {
+            self.runtime.clock_seen = true;
+        }
         // The loading screen counts down from its own zero before the first note:
         // nothing it says in the first seconds of the match ends the song.
         if seconds > FINISH_SECONDS || self.overriding() || self.play_for() < PLAY_GRACE {
@@ -502,18 +526,25 @@ impl AutoState {
         self.confirm_finish()
     }
 
-    fn confirm_finish(&mut self) -> Option<u32> {
+    fn confirm_finish(&mut self) -> Option<PlayExit> {
         if self.runtime.scene != Scene::Play {
             return None;
         }
+        let ran = self.runtime.clock_seen;
         self.runtime.scene = Scene::Select;
         self.runtime.armed = None;
-        self.runtime.applied_width = None;
-        self.runtime.shade_width = Some(model::WIDTH_MIN);
         self.runtime.misses = 0;
         self.runtime.clock_misses = 0;
         self.runtime.play_started = None;
-        Some(model::WIDTH_MIN)
+        self.runtime.clock_seen = false;
+        if !ran {
+            // Nothing ever counted down, so no song ended: the shade keeps the width
+            // it was given while the reader goes back to the song list.
+            return Some(PlayExit::Yield);
+        }
+        self.runtime.applied_width = None;
+        self.runtime.shade_width = Some(model::WIDTH_MIN);
+        Some(PlayExit::Retract(model::WIDTH_MIN))
     }
 
     /// Commit a manual width once it has stood long enough, and return whether a
@@ -1064,8 +1095,13 @@ mod tests {
         state.note_shade(model::WIDTH_MIN);
         let _ = state.decide(190);
         assert_eq!(state.confirm_start_with(190), Some(190));
+        // The clock has to have been seen running for this match to be a match.
+        assert_eq!(state.note_clock(95), None);
         song_has_played(&mut state);
-        assert_eq!(state.note_clock(0), Some(model::WIDTH_MIN));
+        assert_eq!(
+            state.note_clock(0),
+            Some(PlayExit::Retract(model::WIDTH_MIN))
+        );
         assert_eq!(state.runtime.scene, Scene::Select);
         assert_eq!(state.runtime.applied_width, None);
         assert_eq!(state.runtime.shade_width, Some(model::WIDTH_MIN));
@@ -1102,7 +1138,10 @@ mod tests {
                 "{seconds} s still to play is not the end"
             );
         }
-        assert_eq!(state.note_clock(0), Some(model::WIDTH_MIN));
+        assert_eq!(
+            state.note_clock(0),
+            Some(PlayExit::Retract(model::WIDTH_MIN))
+        );
     }
 
     #[test]
@@ -1136,9 +1175,49 @@ mod tests {
         }
         // The panel has been gone long enough: the song is over even though the
         // clock never said so, and the song list gets its reader back.
-        assert_eq!(state.note_clock_miss(), Some(model::WIDTH_MIN));
+        assert_eq!(
+            state.note_clock_miss(),
+            Some(PlayExit::Retract(model::WIDTH_MIN))
+        );
         assert_eq!(state.runtime.scene, Scene::Select);
         assert_eq!(state.runtime.shade_width, Some(model::WIDTH_MIN));
+    }
+
+    #[test]
+    fn a_play_phase_that_never_counted_down_keeps_its_width() {
+        let mut state = AutoState::default();
+        state.note_shade(model::WIDTH_MIN);
+        let _ = state.decide(203);
+        // The room's own song row slipped through the band and started a play phase
+        // that never had a clock.
+        assert_eq!(state.confirm_start_with(203), Some(203));
+        song_has_played(&mut state);
+        assert_eq!(
+            state.note_clock(0),
+            Some(PlayExit::Yield),
+            "no song ended here"
+        );
+        assert_eq!(state.runtime.scene, Scene::Select);
+        assert_eq!(
+            state.runtime.shade_width,
+            Some(203),
+            "the width the song list asked for stays put"
+        );
+    }
+
+    #[test]
+    fn a_play_phase_without_a_clock_never_seen_keeps_its_width() {
+        let mut state = AutoState::default();
+        state.note_shade(model::WIDTH_MIN);
+        let _ = state.decide(203);
+        assert_eq!(state.confirm_start_with(203), Some(203));
+        song_has_played(&mut state);
+        for _ in 1..CLOCK_GIVE_UP {
+            assert_eq!(state.note_clock_miss(), None);
+        }
+        assert_eq!(state.note_clock_miss(), Some(PlayExit::Yield));
+        assert_eq!(state.runtime.shade_width, Some(203));
+        assert_eq!(state.runtime.applied_width, Some(203));
     }
 
     #[test]
