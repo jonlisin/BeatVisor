@@ -17,6 +17,7 @@ import {
   curvePoints,
   paintPreview,
   samplePoint,
+  PRESETS_NEEDED,
   type AutoReading,
   type AutoSnapshot,
   type CursorAndScreen,
@@ -37,10 +38,6 @@ type Props = {
   bpmPresets: number;
   onStatus: (text: string) => void;
 };
-
-/// Below this many tempo presets the automatic width cannot be switched on: with a
-/// thin table most songs would fall back to the learned curve.
-const PRESETS_NEEDED = 10;
 
 export function AutoBpmPanel({ currentWidth, bpmPresets, onStatus }: Props) {
   const [snapshot, setSnapshot] = useState<AutoSnapshot | null>(null);
@@ -74,6 +71,9 @@ export function AutoBpmPanel({ currentWidth, bpmPresets, onStatus }: Props) {
     }).then((stop) => stops.push(stop));
     void listenTauri<{ message: string }>(events.autoBpmError, (payload) => {
       setSnapshot((previous) => (previous ? { ...previous, lastError: payload.message } : previous));
+    }).then((stop) => stops.push(stop));
+    void listenTauri<{ enabled: boolean }>(events.autoEnabled, () => {
+      void reload();
     }).then((stop) => stops.push(stop));
     void listenTauri<unknown>(events.autoLearned, () => {
       void reload();

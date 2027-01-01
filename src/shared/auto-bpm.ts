@@ -8,6 +8,15 @@ export const BPM_MAX = 220;
 export const WIDTH_MIN = 20;
 export const WIDTH_MAX = 500;
 
+/**
+ * Tempo presets the reader needs before it can be switched on.
+ *
+ * It leans on that table: with a thin one most songs would fall back to the learned
+ * curve, so switching it on is refused rather than quietly giving worse widths than
+ * the player's own presets. Mirrors `PRESETS_NEEDED` in `src-tauri/src/bpm/mod.rs`.
+ */
+export const PRESETS_NEEDED = 10;
+
 export type RegionProfile = {
   /** 0–2: which of the three BPM spots this box belongs to. */
   slot: number;

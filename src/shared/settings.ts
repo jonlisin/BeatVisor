@@ -44,7 +44,7 @@ export function bpmFromName(name: string): number | null {
 
 export type PresetSortMode = "usage" | "manual" | "width-ascending" | "width-descending";
 
-export type ShortcutAction = "toggleOverlay" | "minimizeWidth" | "addPreset" | "toggleMiniToolbar" | "toggleRuler" | "toggleLock";
+export type ShortcutAction = "toggleOverlay" | "minimizeWidth" | "addPreset" | "toggleMiniToolbar" | "toggleRuler" | "toggleAutoShade" | "toggleLock";
 
 /** Light, dark, or follow the operating system. */
 export type ThemeMode = "system" | "light" | "dark";
@@ -92,6 +92,8 @@ export type Settings = {
   miniToolbarAutoShowOnLaunch: boolean;
   /** Show the mini toolbar when the main window is minimized. */
   miniToolbarAutoShowOnMinimize: boolean;
+  /** Dim the mini toolbar back after a few seconds without an interaction. */
+  miniToolbarIdleTimeout: boolean;
   /** Interface language: follow the system, Simplified Chinese, Traditional Chinese or English. */
   language: LanguageMode;
   /** Light, dark or follow the system; applies to the main window and the mini toolbar. */
@@ -134,13 +136,19 @@ export const defaults: Settings = {
     minimizeWidth: "Esc",
     addPreset: "Ctrl+N",
     toggleMiniToolbar: "F12",
-    toggleRuler: "F4",
+    // F4 belongs to the automatic width: it is the switch a player reaches for
+    // between songs, so the ruler moved one key along.
+    toggleAutoShade: "F4",
+    toggleRuler: "F5",
     toggleLock: "-",
   },
   onboardingDone: false,
   closeBehavior: "quit",
   miniToolbarAutoShowOnLaunch: true,
   miniToolbarAutoShowOnMinimize: false,
+  // The toolbar dims back after a few quiet seconds; players who keep reading it
+  // between songs can switch that off.
+  miniToolbarIdleTimeout: true,
   language: "system",
   theme: "system",
   settingsVersion: 2,
@@ -152,6 +160,7 @@ export const SHORTCUT_ACTIONS: ShortcutAction[] = [
   "minimizeWidth",
   "addPreset",
   "toggleMiniToolbar",
+  "toggleAutoShade",
   "toggleRuler",
   "toggleLock",
 ];
@@ -161,6 +170,7 @@ export const SHORTCUT_LABELS: Record<ShortcutAction, string> = {
   minimizeWidth: "挡板缩至最短宽度",
   addPreset: "添加或覆盖宽度预设",
   toggleMiniToolbar: "显示 / 隐藏悬浮条",
+  toggleAutoShade: "开启 / 关闭自动挡屏",
   toggleRuler: "显示 / 隐藏刻度",
   toggleLock: "锁定 / 解锁挡板位置",
 };
@@ -174,6 +184,7 @@ export const GLOBAL_SHORTCUT_ACTIONS: ShortcutAction[] = [
   "minimizeWidth",
   "addPreset",
   "toggleMiniToolbar",
+  "toggleAutoShade",
   "toggleRuler",
 ];
 
@@ -182,6 +193,7 @@ export const SHORTCUT_BACKEND_IDS: Record<string, ShortcutAction> = {
   "minimize-width": "minimizeWidth",
   "add-preset": "addPreset",
   "toggle-mini-toolbar": "toggleMiniToolbar",
+  "toggle-auto-shade": "toggleAutoShade",
   "toggle-ruler": "toggleRuler",
 };
 
@@ -249,6 +261,24 @@ export function normalizeShortcuts(value: unknown): ShortcutBindings {
       }
     }
   }
+  // The automatic width took over F4, which used to show the ruler. A document
+  // written before that switch still says "ruler: F4" and knows nothing about the
+  // new action, so the ruler is the one that steps aside — back to its own default.
+  // The same rule covers any pair that ended up sharing a key: the later action in
+  // display order is the one that moves, so no window ever registers a duplicate.
+  const used = new Set<string>();
+  for (const action of SHORTCUT_ACTIONS) {
+    const binding = next[action];
+    if (!used.has(binding)) {
+      used.add(binding);
+      continue;
+    }
+    const fallback = defaults.shortcuts[action];
+    if (!used.has(fallback)) {
+      next[action] = fallback;
+      used.add(fallback);
+    }
+  }
   return next;
 }
 
@@ -304,6 +334,9 @@ export function normalizeSettings(value: unknown): Settings {
     miniToolbarAutoShowOnMinimize: typeof parsed.miniToolbarAutoShowOnMinimize === "boolean"
       ? parsed.miniToolbarAutoShowOnMinimize
       : defaults.miniToolbarAutoShowOnMinimize,
+    miniToolbarIdleTimeout: typeof parsed.miniToolbarIdleTimeout === "boolean"
+      ? parsed.miniToolbarIdleTimeout
+      : defaults.miniToolbarIdleTimeout,
     language: isLanguageMode(parsed.language) ? parsed.language : defaults.language,
     theme: parsed.theme === "light" || parsed.theme === "dark" ? parsed.theme : defaults.theme,
   };

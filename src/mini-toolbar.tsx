@@ -70,12 +70,18 @@ function MiniToolbar() {
 
   // Idle: the slab fades back after a few seconds without an interaction, and wakes on the
   // next pointer move, click, wheel, focus or shade adjustment pushed from another window.
+  // The timeout is a preference: with it off the slab simply stays at full strength.
   const [idle, setIdle] = useState(false);
   const idleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const idleEnabled = settings.miniToolbarIdleTimeout !== false;
 
   const wake = useCallback(() => {
     setIdle(false);
     if (idleTimer.current !== null) clearTimeout(idleTimer.current);
+    idleTimer.current = null;
+    // Read from the live settings object rather than a captured value: the switch can
+    // be flipped from the main window while this one is already running.
+    if (!store.settings.miniToolbarIdleTimeout) return;
     idleTimer.current = setTimeout(() => {
       idleTimer.current = null;
       setIdle(true);
@@ -98,7 +104,7 @@ function MiniToolbar() {
       if (idleTimer.current !== null) clearTimeout(idleTimer.current);
       idleTimer.current = null;
     };
-  }, [wake]);
+  }, [wake, idleEnabled]);
 
   // The settings push re-applies the locale in the store; this redraws the labels.
   useEffect(() => subscribeLocale(refresh), []);

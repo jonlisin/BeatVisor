@@ -558,7 +558,7 @@ export function App() {
                     otherwise keep splitting these into two half-width lines. */}
                 <p className="shell-hint shell-hint-flush">
                   {t("点击按键框后按新组合键；四个方向键固定用于调整挡板宽度。")}{" "}
-                  {t("F3、F4、Esc、Ctrl+N 与 F12 在游戏窗口下同样可用。")}
+                  {t("F3、F4、F5、Esc、Ctrl+N 与 F12 在游戏窗口下同样可用。")}
                 </p>
               </div>
             </GlassCard>
@@ -573,7 +573,9 @@ export function App() {
                 <span className="shell-eyebrow shrink-0 whitespace-nowrap font-bold uppercase tracking-[0.13em] text-[color:var(--accent)]">{t("使用偏好")}</span>
                 <h2 className="shrink-0 text-[13px] font-bold">{t("设置")}</h2>
               </div>
-              <div className="mt-2 flex flex-1 flex-col justify-between gap-2">
+              {/* Five switches share the fixed-height frame with the preview beside them,
+                  so they sit closer together rather than pushing the status line out. */}
+              <div className="mt-1.5 flex flex-1 flex-col justify-between gap-1">
                 <Switch
                   label={t("锁定位置")}
                   description={t("挡板不可拖动、不可微调")}
@@ -597,6 +599,12 @@ export function App() {
                   description={t("最小化主窗口时自动显示")}
                   checked={settings.miniToolbarAutoShowOnMinimize}
                   onChange={(checked) => actions.update({ miniToolbarAutoShowOnMinimize: checked })}
+                />
+                <Switch
+                  label={t("悬浮条自动闲置")}
+                  description={t("静止 5 秒后自动淡化")}
+                  checked={settings.miniToolbarIdleTimeout}
+                  onChange={(checked) => actions.update({ miniToolbarIdleTimeout: checked })}
                 />
               </div>
             </GlassCard>

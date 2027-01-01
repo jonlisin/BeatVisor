@@ -60,6 +60,7 @@ export const commands = {
   pickSettingsPath: "pick_settings_path",
   autoSnapshot: "auto_snapshot",
   autoSetEnabled: "auto_set_enabled",
+  autoToggleEnabled: "auto_toggle_enabled",
   autoSetRegion: "auto_set_region",
   autoCalibrate: "auto_calibrate",
   autoPreview: "auto_preview",
@@ -97,4 +98,7 @@ export const events = {
   autoLearned: "auto-learned",
   autoCalibrated: "auto-calibrated",
   autoArmed: "auto-armed",
+  // The switch itself moved — from this window's panel, the F4 hotkey or the tray —
+  // so every view of it reads the new state instead of its own stale copy.
+  autoEnabled: "auto-enabled",
 } as const;

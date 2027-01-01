@@ -27,6 +27,7 @@ import {
   STORAGE_KEY,
 } from "@/shared/settings";
 import { matchesBinding, isBindableConflict, captureState } from "@/shared/keys";
+import { PRESETS_NEEDED } from "@/shared/auto-bpm";
 import type { CompatReport } from "@/shared/compat";
 import { statusStore } from "./status-store";
 import {
@@ -579,6 +580,30 @@ export function useBeatVisor() {
       case "add-preset":
         openPresetEditor();
         break;
+      case "toggle-auto-shade": {
+        // F4 flips the reader from anywhere, in game included. The backend owns the
+        // switch and refuses to turn it on over a thin tempo table, so the refusal is
+        // reported with the same wording the panel uses.
+        if (!isTauri) break;
+        const tempoPresets = current.presets.filter((preset) => preset.bpm !== null).length;
+        void invokeTauri<{ enabled: boolean }>(commands.autoToggleEnabled)
+          .then((snapshot) => {
+            setStatus(
+              snapshot.enabled
+                ? t("已开启 BPM 自动挡屏")
+                : t("已关闭 BPM 自动挡屏"),
+            );
+          })
+          .catch((error: unknown) => {
+            setStatus(
+              String(error).includes("need-presets")
+                ? t("自定义预设数量设置越多，密度越高，自动挡屏越精准")
+                  + t("（当前 {n}/{need} 个曲速预设）", { n: tempoPresets, need: PRESETS_NEEDED })
+                : t("切换 BPM 自动挡屏失败：{msg}", { msg: String(error) }),
+            );
+          });
+        break;
+      }
       case "toggle-ruler": {
         // The F4 switch pins both rulers on the shade edges until it is pressed
         // again, so the 300 px reference can be read in game without first

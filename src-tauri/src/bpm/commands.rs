@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use serde::Serialize;
-use tauri::State;
+use tauri::{Emitter, State};
 
 use crate::platform;
 use crate::state::AppState;
@@ -100,7 +100,32 @@ pub fn auto_set_enabled(
     guard.runtime.failures = 0;
     guard.runtime.pending = None;
     guard.save(&app);
-    Ok(guard.snapshot(target))
+    let snapshot = guard.snapshot(target);
+    drop(guard);
+    // The panel, the toolbar and the tray all show this switch, and only one of them
+    // was the one pressed: the new state goes out so none of them keeps a stale copy.
+    if let Err(error) = app.emit(
+        "auto-enabled",
+        serde_json::json!({ "enabled": enabled }),
+    ) {
+        eprintln!("Failed to announce the automatic width switch: {error}");
+    }
+    Ok(snapshot)
+}
+
+/// Flip the automatic width from a hotkey, where there is no switch to read: the
+/// current state is taken from the running configuration, then the same rules as
+/// [`auto_set_enabled`] apply, refusal on a thin tempo table included.
+#[tauri::command]
+pub fn auto_toggle_enabled(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<AutoSnapshot, String> {
+    let current = {
+        let guard = state.auto.lock().map_err(|error| error.to_string())?;
+        guard.config.enabled
+    };
+    auto_set_enabled(app, state, !current)
 }
 
 #[tauri::command]

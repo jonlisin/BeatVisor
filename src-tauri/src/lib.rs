@@ -242,6 +242,7 @@ pub fn run() {
             commands::pick_settings_path,
             bpm::commands::auto_snapshot,
             bpm::commands::auto_set_enabled,
+            bpm::commands::auto_toggle_enabled,
             bpm::commands::auto_set_region,
             bpm::commands::auto_calibrate,
             bpm::commands::auto_preview,

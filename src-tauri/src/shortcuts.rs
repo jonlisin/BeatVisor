@@ -19,14 +19,16 @@ pub const ACTION_TOGGLE_OVERLAY: &str = "toggle-overlay";
 pub const ACTION_MINIMIZE_WIDTH: &str = "minimize-width";
 pub const ACTION_ADD_PRESET: &str = "add-preset";
 pub const ACTION_TOGGLE_MINI_TOOLBAR: &str = "toggle-mini-toolbar";
+pub const ACTION_TOGGLE_AUTO_SHADE: &str = "toggle-auto-shade";
 pub const ACTION_TOGGLE_RULER: &str = "toggle-ruler";
 
 /// System-wide actions in registration order.
-pub const GLOBAL_ACTIONS: [&str; 5] = [
+pub const GLOBAL_ACTIONS: [&str; 6] = [
     ACTION_TOGGLE_OVERLAY,
     ACTION_MINIMIZE_WIDTH,
     ACTION_ADD_PRESET,
     ACTION_TOGGLE_MINI_TOOLBAR,
+    ACTION_TOGGLE_AUTO_SHADE,
     ACTION_TOGGLE_RULER,
 ];
 
@@ -40,7 +42,9 @@ pub fn default_binding(action: &str) -> &'static str {
         ACTION_MINIMIZE_WIDTH => "Esc",
         ACTION_ADD_PRESET => "Ctrl+N",
         ACTION_TOGGLE_MINI_TOOLBAR => "F12",
-        ACTION_TOGGLE_RULER => "F4",
+        // The automatic width owns F4; the ruler keeps one key further along.
+        ACTION_TOGGLE_AUTO_SHADE => "F4",
+        ACTION_TOGGLE_RULER => "F5",
         _ => "",
     }
 }
@@ -281,7 +285,32 @@ pub fn bindings_from_settings(settings: &serde_json::Value) -> HashMap<String, S
             }
         }
     }
+    // The automatic width took over F4, which used to show the ruler: a document
+    // written before that switch still says "ruler: F4" and knows nothing about the
+    // new action. The later action in the list is the one that steps aside here, so
+    // the ruler falls back to its own default and the new key keeps F4.
+    dedupe(&mut bindings);
     bindings
+}
+
+/// Keep one action per accelerator: the first action in registration order wins, and
+/// a loser falls back to its default when that default is still free.
+fn dedupe(bindings: &mut HashMap<String, String>) {
+    let mut used: Vec<String> = Vec::new();
+    for action in GLOBAL_ACTIONS {
+        let Some(binding) = bindings.get(action).cloned() else {
+            continue;
+        };
+        if !used.contains(&binding) {
+            used.push(binding);
+            continue;
+        }
+        let fallback = default_binding(action).to_string();
+        if !fallback.is_empty() && !used.contains(&fallback) {
+            used.push(fallback.clone());
+            bindings.insert(action.to_string(), fallback);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -315,5 +344,36 @@ mod tests {
         for binding in ["", "  ", "ArrowLeft", "Ctrl+ArrowUp", "NotARealKey", "Ctrl+"] {
             assert!(parse_binding(binding).is_none(), "{binding} must be rejected");
         }
+    }
+
+    #[test]
+    fn legacy_ruler_binding_yields_f4_to_the_automatic_width() {
+        // A document from 3.0.0-beta2 and earlier: the ruler held F4 and the new action
+        // is absent. Keys here are the backend ids this function reads.
+        let saved = serde_json::json!({
+            "shortcuts": {
+                "toggle-overlay": "F3",
+                "minimize-width": "Esc",
+                "add-preset": "Ctrl+N",
+                "toggle-mini-toolbar": "F12",
+                "toggle-ruler": "F4"
+            }
+        });
+        let bindings = bindings_from_settings(&saved);
+        assert_eq!(bindings[ACTION_TOGGLE_AUTO_SHADE], "F4");
+        assert_eq!(bindings[ACTION_TOGGLE_RULER], "F5");
+    }
+
+    #[test]
+    fn a_binding_the_player_chose_is_kept() {
+        let saved = serde_json::json!({
+            "shortcuts": {
+                "toggle-auto-shade": "F6",
+                "toggle-ruler": "F4"
+            }
+        });
+        let bindings = bindings_from_settings(&saved);
+        assert_eq!(bindings[ACTION_TOGGLE_AUTO_SHADE], "F6");
+        assert_eq!(bindings[ACTION_TOGGLE_RULER], "F4");
     }
 }
