@@ -120,17 +120,52 @@ export function clockText(seconds: number): string {
   return `${String(minutes).padStart(2, "0")}:${String(rest).padStart(2, "0")}`;
 }
 
-/** Paint a base64 RGBA buffer into a canvas so the panel shows exactly what OCR sees. */
+/** The slot the preview is drawn into, in CSS pixels. */
+export const PREVIEW_SLOT = { width: 120, height: 32 };
+
+/**
+ * Paint a base64 RGBA buffer into a canvas so the panel shows exactly what OCR sees.
+ *
+ * The strip is fitted inside the fixed slot and letterboxed rather than stretched:
+ * the canvas keeps its one size whatever the crop's aspect, so showing a preview
+ * never changes the height of the page it sits on.
+ */
 export function paintPreview(canvas: HTMLCanvasElement, preview: PreviewResult): void {
   const binary = atob(preview.image);
   const pixels = new Uint8Array(binary.length);
   for (let index = 0; index < binary.length; index += 1) {
     pixels[index] = binary.charCodeAt(index);
   }
-  const image = new ImageData(new Uint8ClampedArray(pixels.buffer), preview.width, preview.height);
-  canvas.width = preview.width;
-  canvas.height = preview.height;
-  canvas.getContext("2d")?.putImageData(image, 0, 0);
+  const strip = document.createElement("canvas");
+  strip.width = preview.width;
+  strip.height = preview.height;
+  const stripContext = strip.getContext("2d");
+  if (!stripContext || preview.width < 1 || preview.height < 1) return;
+  stripContext.putImageData(
+    new ImageData(new Uint8ClampedArray(pixels.buffer), preview.width, preview.height),
+    0,
+    0,
+  );
+
+  canvas.width = PREVIEW_SLOT.width;
+  canvas.height = PREVIEW_SLOT.height;
+  const context = canvas.getContext("2d");
+  if (!context) return;
+  context.clearRect(0, 0, canvas.width, canvas.height);
+  const fit = Math.min(
+    PREVIEW_SLOT.width / preview.width,
+    PREVIEW_SLOT.height / preview.height,
+  );
+  const width = Math.max(1, Math.floor(preview.width * fit));
+  const height = Math.max(1, Math.floor(preview.height * fit));
+  context.imageSmoothingEnabled = false;
+  context.drawImage(
+    strip,
+    Math.floor((PREVIEW_SLOT.width - width) / 2),
+    Math.floor((PREVIEW_SLOT.height - height) / 2),
+    width,
+    height,
+  );
 }
 
 /** Polyline points for the learned curve, in a 0–100 × 0–100 box. */

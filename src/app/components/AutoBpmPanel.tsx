@@ -180,9 +180,9 @@ export function AutoBpmPanel({ currentWidth, bpmPresets, mode, onModeChange, onS
       setPreview(result);
       if (result.bpm) {
         onStatus(t("识别到 BPM {bpm}，对应宽度 {width} px", { bpm: result.bpm, width: result.shade ?? currentWidth }));
-      } else if (result.error) {
-        onStatus(result.error);
       }
+      // A miss is already spelled out under the reading, so it must not be
+      // repeated verbatim on the status line as well.
     } catch (error) {
       onStatus(t("预览失败：{msg}", { msg: String(error) }));
     } finally {
@@ -304,20 +304,12 @@ export function AutoBpmPanel({ currentWidth, bpmPresets, mode, onModeChange, onS
 
         {master && (
           <>
+            {/* Locate button, slot chips and the two preview buttons share one row:
+                a second row here costs the two cards below more than they can spare. */}
             <div className="mt-1.5 flex items-center gap-1.5">
               <GlassButton size="sm" className="h-[26px] shrink-0 btn-label" onClick={() => void calibrate()} disabled={busy || calibrating}>
                 {calibrating ? t("正在定位…") : t("自动定位")}
               </GlassButton>
-              <span className="min-w-0 flex-1 truncate text-[10px] leading-snug text-[color:var(--tx-2)]">
-                {calibrating
-                  ? t("正在扫描游戏画面，寻找显示曲速的位置…")
-                  : needsCalibration
-                    ? t("尚未定位，开启后会在后台自动寻找")
-                    : t("已定位 {n} 处，每 0.4 秒依次读取", { n: regions.length })}
-              </span>
-            </div>
-
-            <div className="mt-1.5 flex items-center gap-1.5">
               <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
                 {regions.map((entry, index) => (
                   <button
@@ -349,31 +341,35 @@ export function AutoBpmPanel({ currentWidth, bpmPresets, mode, onModeChange, onS
             <p className="truncate text-[11px] text-[color:var(--tx-2)]">
               {preview?.text ? preview.text : snapshot?.lastText || t("尚未读取")}
             </p>
-            <p className="truncate text-[10px] text-[color:var(--tx-3)]">
-              {snapshot?.armed != null && snapshot?.scene === "select"
-                ? t("预备 {width} px · 进入游戏后应用", { width: snapshot.armed })
-                : snapshot?.scene === "play" && snapshot?.clock != null
-                  ? t("曲目剩余 {clock} · 对局中", { clock: clockText(snapshot.clock) })
-                  : region
-                    ? t("跟随游戏窗口 · 位置 {n}", { n: region.slot + 1 })
-                    : t("尚未定位")}
+            <p className={`truncate text-[10px] ${errorLine ? "text-[color:var(--warn)]" : "text-[color:var(--tx-3)]"}`}>
+              {errorLine
+                ?? (calibrating
+                  ? t("正在扫描游戏画面，寻找显示曲速的位置…")
+                  : needsCalibration
+                    ? t("尚未定位，开启后会在后台自动寻找")
+                    : snapshot?.armed != null && snapshot?.scene === "select"
+                      ? t("预备 {width} px · 进入游戏后应用", { width: snapshot.armed })
+                      : snapshot?.scene === "play" && snapshot?.clock != null
+                        ? t("曲目剩余 {clock} · 对局中", { clock: clockText(snapshot.clock) })
+                        : region
+                          ? t("跟随游戏窗口 · 位置 {n} · 每 0.4 秒读取", { n: region.slot + 1 })
+                          : t("尚未定位"))}
             </p>
           </div>
-          {master && preview && (
-            <canvas
-              ref={canvasRef}
-              className="h-8 max-w-[120px] shrink-0 rounded bg-black/60"
-              style={{ imageRendering: "pixelated" }}
-            />
-          )}
+          {/* The slot keeps its size whether or not a preview was taken: a docked
+              strip must not push the rest of a fixed-height page around. */}
+          <div className="h-8 w-[120px] shrink-0 overflow-hidden rounded">
+            {master && preview && (
+              <canvas ref={canvasRef} className="block h-full w-full rounded bg-black/60" />
+            )}
+          </div>
         </div>
-        {errorLine && <p className="mt-0.5 truncate text-[10px] leading-snug text-[color:var(--warn)]">{errorLine}</p>}
       </GlassCard>
 
       {/* ---- 2. Master keeps the curve and the samples; novice keeps only the reading ---- */}
       {master ? (
         <div className="mt-1.5 grid min-h-0 flex-1 grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] gap-2">
-        <GlassCard className="flex min-h-0 flex-col p-2">
+        <GlassCard className="flex min-h-0 flex-col overflow-hidden p-2">
           <div className="flex items-baseline gap-2">
             <span className="shell-eyebrow shrink-0 whitespace-nowrap font-bold uppercase tracking-[0.13em] text-[color:var(--accent)]">{t("宽度映射")}</span>
             <h2 className="shrink-0 text-[13px] font-bold">{t("锚点与曲线")}</h2>
@@ -401,7 +397,7 @@ export function AutoBpmPanel({ currentWidth, bpmPresets, mode, onModeChange, onS
             )}
           </div>
 
-          <div className="relative mt-1 min-h-[44px] flex-1">
+          <div className="relative mt-1 min-h-[38px] flex-1">
             <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="h-full w-full rounded-lg bg-[color:var(--fill-1)]">
               <line x1="0" y1="50" x2="100" y2="50" stroke="currentColor" strokeWidth="0.3" vectorEffect="non-scaling-stroke" className="text-white/10" />
               {lut.length > 0 && (
@@ -432,7 +428,7 @@ export function AutoBpmPanel({ currentWidth, bpmPresets, mode, onModeChange, onS
             {t("斜率 {slope}：曲速越快，挡板越窄", { slope: (snapshot?.exponent ?? -1).toFixed(2) })}
           </p>
 
-          <div className="mt-auto flex shrink-0 items-end gap-1.5">
+          <div className="mt-auto flex shrink-0 items-end gap-1.5 pt-1.5">
             <label className="flex min-w-0 flex-1 flex-col gap-0.5">
               <span className="text-[9px] leading-none text-[color:var(--tx-3)]">{t("BPM")}</span>
               <input type="number" min={BPM_MIN} max={BPM_MAX} value={anchorBpm} onChange={(event) => setAnchorBpm(event.target.value)} className={FIELD} />
@@ -445,7 +441,7 @@ export function AutoBpmPanel({ currentWidth, bpmPresets, mode, onModeChange, onS
           </div>
         </GlassCard>
 
-        <GlassCard className="flex min-h-0 flex-col p-2">
+        <GlassCard className="flex min-h-0 flex-col overflow-hidden p-2">
           <div className="flex items-baseline gap-2">
             <span className="shell-eyebrow shrink-0 whitespace-nowrap font-bold uppercase tracking-[0.13em] text-[color:var(--accent)]">{t("学习")}</span>
             <h2 className="shrink-0 text-[13px] font-bold">{t("手动调节样本")}</h2>

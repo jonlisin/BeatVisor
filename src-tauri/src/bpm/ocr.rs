@@ -467,6 +467,9 @@ pub struct Anchored {
     /// Whether the "bpm" unit was found at all. When it was, a missing number is a
     /// read the engine could not finish, not a strip with nothing on it.
     pub label_seen: bool,
+    /// The digits-only crop the read started from, so the panel can show exactly the
+    /// pixels that were read instead of the whole region around them.
+    pub strip: Option<Frame>,
 }
 
 /// Read the tempo digits alone, cropped immediately in front of the "bpm" unit.
@@ -485,6 +488,7 @@ pub fn anchored_tempo(frame: &Frame) -> Anchored {
     let mut out = Anchored {
         bpm: None,
         label_seen: false,
+        strip: None,
     };
     let Ok(words) = words(frame, 4) else {
         return out;
@@ -509,52 +513,240 @@ pub fn anchored_tempo(frame: &Frame) -> Anchored {
 
     let mut votes: Vec<(u32, usize)> = Vec::new();
     for label in labels.iter().take(2) {
-        for reach in [1.15f32, 1.45] {
-            let span = (label.width as f32 * reach).round() as i32;
-            let left = label.left - span;
-            let right = label.left + 2;
-            let top = label.top - 3;
-            let bottom = label.top + label.height as i32 + 3;
-            let (left, top, right, bottom) = (
-                left.max(0),
-                top.max(0),
-                right.min(frame.width as i32),
-                bottom.min(frame.height as i32),
-            );
-            if right <= left || bottom <= top {
-                continue;
-            }
-            let Some(patch) = frame.crop(
-                left as u32,
-                top as u32,
-                (right - left) as u32,
-                (bottom - top) as u32,
-            ) else {
-                continue;
-            };
-            for scale in [8u32, 12] {
-                let Some(bpm) = read_digits(&patch, scale) else {
-                    continue;
-                };
-                match votes.iter_mut().find(|(value, _)| *value == bpm) {
-                    Some(entry) => entry.1 += 1,
-                    None => votes.push((bpm, 1)),
+        let top = (label.top - 3).max(0);
+        let bottom = (label.top + label.height as i32 + 3).min(frame.height as i32);
+        if bottom <= top {
+            continue;
+        }
+        let height = (bottom - top) as u32;
+
+        // 1. A wide crop in front of the unit, cut back to the ink that runs into
+        //    it: the number is bounded by its own pixels instead of by a multiple of
+        //    the unit's width, so neither the leading nor the trailing digit can be
+        //    sliced off, and the level token (`Lv.6`) — separated by a wider gap —
+        //    falls outside the cut.
+        let wide_left = (label.left as f32 - label.width as f32 * REACH_WIDE).max(0.0) as i32;
+        let wide_width = (label.left - wide_left).max(1) as u32;
+        if wide_left < label.left {
+            if let Some(wide) = frame.crop(wide_left as u32, top as u32, wide_width, height) {
+                if let Some(tight) = tighten_to_ink(&wide) {
+                    let values: Vec<u32> = digit_readings(&tight, &[12, 8]);
+                    for value in values {
+                        vote(&mut votes, value);
+                    }
+                    if out.strip.is_none() {
+                        out.strip = Some(tight);
+                    }
                 }
             }
         }
+
+        // 2. The digits as the engine segmented them: their union box is the number
+        //    by construction.
+        if let Some(run) = run_box(&words, label, frame) {
+            for value in digit_readings(&run, &[12]) {
+                vote(&mut votes, value);
+            }
+        }
+
+        // 3. The old unit-relative crops, still the first thing that works when the
+        //    engine segments nothing at all.
+        for reach in [1.15f32, 1.45] {
+            let span = (label.width as f32 * reach).round() as i32;
+            let left = label.left - span;
+            let right = label.left;
+            let (left, right) = (left.max(0), right.min(frame.width as i32));
+            if right <= left {
+                continue;
+            }
+            if let Some(patch) = frame.crop(left as u32, top as u32, (right - left) as u32, height) {
+                for value in digit_readings(&patch, &[8]) {
+                    vote(&mut votes, value);
+                }
+            }
+        }
+
+        if let Some(best) = decided(&votes) {
+            out.bpm = Some(best);
+            return out;
+        }
     }
-    votes.sort_by(|left, right| right.1.cmp(&left.1));
-    out.bpm = match votes.as_slice() {
+    out.bpm = decided(&votes);
+    out
+}
+
+/// The value two independent reads agree on, or nothing.
+fn decided(votes: &[(u32, usize)]) -> Option<u32> {
+    let mut sorted = votes.to_vec();
+    sorted.sort_by(|left, right| right.1.cmp(&left.1));
+    match sorted.as_slice() {
         [best, second, ..] if best.1 == second.1 => None,
         [(value, count), ..] if *count >= 2 => Some(*value),
         _ => None,
+    }
+}
+
+fn vote(votes: &mut Vec<(u32, usize)>, value: u32) {
+    match votes.iter_mut().find(|(seen, _)| *seen == value) {
+        Some(entry) => entry.1 += 1,
+        None => votes.push((value, 1)),
+    }
+}
+
+/// How wide a crop in front of the unit reaches, as a multiple of the unit's own
+/// width: enough for three digits and the gap before them.
+const REACH_WIDE: f32 = 2.2;
+
+/// Cut a crop back to the run of ink that touches its right edge.
+///
+/// The unit sits at the right edge of the crop, so the number in front of it is the
+/// rightmost run of glyphs. A gap wider than the spacing inside a number separates
+/// it from whatever the crop swept up on the left — a level digit, the tail of a
+/// song title — and from the unit itself.
+fn tighten_to_ink(patch: &Frame) -> Option<Frame> {
+    let (luma, width, height) = luma_of(patch)?;
+    let (first, last) = ink_columns(&luma, width, height)?;
+    let left = first.saturating_sub(2);
+    let right = (last + 3).min(width);
+    if right <= left + 1 {
+        return None;
+    }
+    patch.crop(left as u32, 0, (right - left) as u32, height as u32)
+}
+
+/// The column range of the rightmost run of ink.
+fn ink_columns(luma: &[u8], width: usize, height: usize) -> Option<(usize, usize)> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let mut histogram = [0u32; 256];
+    for value in luma {
+        histogram[*value as usize] += 1;
+    }
+    let threshold = otsu(&histogram, (width * height) as u32);
+    let mut counts = vec![0u32; width];
+    for y in 0..height {
+        for x in 0..width {
+            if luma[y * width + x] > threshold {
+                counts[x] += 1;
+            }
+        }
+    }
+    let last = counts.iter().rposition(|count| *count > 0)?;
+    // Digits of one number stand shoulder to shoulder; the gap that separates the
+    // number from a level token or a title is wider than that.
+    let gap = (height / 3).max(1);
+    let mut first = last;
+    let mut empty = 0usize;
+    let mut x = last;
+    while x > 0 {
+        x -= 1;
+        if counts[x] > 0 {
+            first = x;
+            empty = 0;
+        } else {
+            empty += 1;
+            if empty > gap {
+                break;
+            }
+        }
+    }
+    Some((first, last))
+}
+
+/// How many glyph groups the cleaned-up number holds, so a read that swallowed two
+/// digits of three can be spotted.
+fn glyph_groups(patch: &Frame) -> usize {
+    let Some((luma, width, height)) = luma_of(patch) else {
+        return 0;
     };
+    if width == 0 || height == 0 {
+        return 0;
+    }
+    let mut histogram = [0u32; 256];
+    for value in &luma {
+        histogram[*value as usize] += 1;
+    }
+    let threshold = otsu(&histogram, (width * height) as u32);
+    let mut groups = 0usize;
+    let mut inside = false;
+    for x in 0..width {
+        let ink = (0..height).any(|y| luma[y * width + x] > threshold);
+        if ink && !inside {
+            groups += 1;
+        }
+        inside = ink;
+    }
+    groups
+}
+
+/// The union box of the digit words sitting immediately in front of the unit.
+fn run_box(words: &[Word], label: &Word, frame: &Frame) -> Option<Frame> {
+    let line = label.height as i32;
+    let gap_limit = line + 6;
+    let reach_limit = (label.width as i32 * 4).max(24);
+    let (mut left, mut top) = (i32::MAX, i32::MAX);
+    let (mut right, mut bottom) = (i32::MIN, i32::MIN);
+    for word in words {
+        let word_right = word.left + word.width as i32;
+        if word_right > label.left + 2 || label.left - word_right > gap_limit {
+            continue;
+        }
+        if (word.top - label.top).abs() > line {
+            continue;
+        }
+        if label.left - word.left > reach_limit {
+            continue;
+        }
+        if !word.text.chars().any(|character| character.is_ascii_digit()) {
+            continue;
+        }
+        left = left.min(word.left);
+        top = top.min(word.top);
+        right = right.max(word_right);
+        bottom = bottom.max(word.top + word.height as i32);
+    }
+    if right <= left || bottom <= top {
+        return None;
+    }
+    let left = (left - 2).max(0);
+    let top = (top - 2).max(0);
+    let right = (right + 3).min(frame.width as i32);
+    let bottom = (bottom + 2).min(frame.height as i32);
+    if right <= left || bottom <= top {
+        return None;
+    }
+    frame.crop(left as u32, top as u32, (right - left) as u32, (bottom - top) as u32)
+}
+
+/// Every value the readings of one digit crop yield.
+///
+/// The crop is read grey and, once, hard-thresholded: the tinted 11 px face of the
+/// song list survives a black-and-white pass better than a grey one, while a panel
+/// with a soft glow is the other way round.
+fn digit_readings(patch: &Frame, scales: &[u32]) -> Vec<u32> {
+    let groups = glyph_groups(patch);
+    let mut out = Vec::new();
+    for (index, scale) in scales.iter().enumerate() {
+        for hard in if index == 0 { [false, true] } else { [false, false] } {
+            let Some(value) = read_digits(patch, *scale, hard) else {
+                continue;
+            };
+            // Three glyph groups but a two-digit value: the engine dropped a digit,
+            // which is exactly how the song list loses the tail of `130`. The ink
+            // says how many digits the number has, so that reading may not vote.
+            if groups >= 3 && value < 100 {
+                continue;
+            }
+            out.push(value);
+        }
+    }
     out
 }
 
 /// One crop of tempo digits, read at `scale` on a smoothly stretched picture.
-fn read_digits(patch: &Frame, scale: u32) -> Option<u32> {
-    read_digits_text(patch, scale)
+fn read_digits(patch: &Frame, scale: u32, hard: bool) -> Option<u32> {
+    read_digits_text(patch, scale, hard)
         .as_deref()
         .and_then(super::parse::tempo_digits)
 }
@@ -566,7 +758,7 @@ fn read_digits(patch: &Frame, scale: u32) -> Option<u32> {
 const DIGIT_BORDER: usize = 2;
 
 /// The raw text of one digit crop, for the debug trace and the parser above.
-fn read_digits_text(patch: &Frame, scale: u32) -> Option<String> {
+fn read_digits_text(patch: &Frame, scale: u32, hard: bool) -> Option<String> {
     let (luma, width, height) = luma_of(patch)?;
     let (luma, width, height) = border_luma(&luma, width, height, DIGIT_BORDER);
     let lowest = luma.iter().copied().min().unwrap_or(0);
@@ -581,7 +773,25 @@ fn read_digits_text(patch: &Frame, scale: u32) -> Option<String> {
         height,
         scale,
     );
+    let canvas = if hard { harden(&canvas) } else { canvas };
+    // The Latin model reads digits the way the game prints them, while the Chinese
+    // one turns `130` into `13O`; where the system has it, ask it first.
+    if let Some(engine) = latin_engine() {
+        if let Ok(text) = recognize_with_engine(&engine, &canvas, canvas_width, canvas_height) {
+            if !text.trim().is_empty() {
+                return Some(text);
+            }
+        }
+    }
     recognize_canvas(&canvas, canvas_width, canvas_height).ok()
+}
+
+/// Flatten a rendered crop to black and white at its midpoint.
+fn harden(canvas: &[u8]) -> Vec<u8> {
+    canvas
+        .iter()
+        .map(|value| if *value < 128 { 0 } else { 255 })
+        .collect()
 }
 
 /// Frame the picture with the colour it already has along its edge.
@@ -897,4 +1107,50 @@ pub(crate) fn read_with(engine: &OcrEngine, frame: &Frame, scale: u32) -> Result
         }
     }
     Ok(best)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{glyph_groups, ink_columns};
+    use crate::bpm::capture::Frame;
+
+    /// A dark strip with bright glyph columns at the given x positions.
+    fn paint(width: usize, height: usize, columns: &[usize]) -> Frame {
+        let mut bgra = Vec::with_capacity(width * height * 4);
+        for y in 0..height {
+            for x in 0..width {
+                let ink = columns.contains(&x);
+                let level = if ink { 210u8 } else { 20 };
+                bgra.extend_from_slice(&[level, level, level, 255]);
+                let _ = y;
+            }
+        }
+        Frame {
+            width: width as u32,
+            height: height as u32,
+            bgra,
+        }
+    }
+
+    fn luma_of_strip(frame: &Frame) -> (Vec<u8>, usize, usize) {
+        let luma = frame.bgra.chunks_exact(4).map(|pixel| pixel[0]).collect();
+        (luma, frame.width as usize, frame.height as usize)
+    }
+
+    #[test]
+    fn the_cut_keeps_the_number_and_drops_the_level_digit() {
+        // `6` from the level token, a five-column gap, then `130`.
+        let frame = paint(20, 10, &[0, 6, 7, 9, 10, 12, 13]);
+        let (luma, width, height) = luma_of_strip(&frame);
+        assert_eq!(ink_columns(&luma, width, height), Some((6, 13)));
+    }
+
+    #[test]
+    fn the_glyph_count_of_a_number_is_its_digit_count() {
+        assert_eq!(glyph_groups(&paint(20, 10, &[3, 4, 6, 7, 9, 10])), 3);
+        assert_eq!(glyph_groups(&paint(20, 10, &[3, 4, 6, 7])), 2);
+        // Touching glyphs are one group, which is why the count only ever vetoes a
+        // read, never votes for one.
+        assert_eq!(glyph_groups(&paint(20, 10, &[3, 4, 5, 6, 7])), 1);
+    }
 }

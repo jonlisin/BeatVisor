@@ -205,20 +205,26 @@ pub fn auto_preview(
     let frame = capture::capture(strip.left, strip.top, strip.width, strip.height)?;
     let blank = frame.mean_luma() < 4.0;
 
-    // Swap BGRA to RGBA and upscale 2× so the preview is legible at panel size.
-    let scale = 2usize;
-    let width = (frame.width as usize) * scale;
-    let height = (frame.height as usize) * scale;
+    let presets = store::preset_summary(&app);
+    // Preview the pixels the reader actually uses. The anchored read cuts the digits
+    // out in front of the "bpm" unit and upscales them smoothly; showing the whole
+    // region instead made a working read look broken, because the level token and the
+    // marquee around the row are what the engine chokes on, not the tempo.
+    let anchored = ocr::anchored_tempo(&frame);
+    let shown = anchored.strip.as_ref().unwrap_or(&frame);
+    let scale = (150usize / shown.width.max(1) as usize).max(2);
+    let width = (shown.width as usize) * scale;
+    let height = (shown.height as usize) * scale;
     let mut rgba = vec![0u8; width * height * 4];
     for y in 0..height {
         let source_y = y / scale;
         for x in 0..width {
             let source_x = x / scale;
-            let from = (source_y * frame.width as usize + source_x) * 4;
+            let from = (source_y * shown.width as usize + source_x) * 4;
             let to = (y * width + x) * 4;
-            rgba[to] = frame.bgra[from + 2];
-            rgba[to + 1] = frame.bgra[from + 1];
-            rgba[to + 2] = frame.bgra[from];
+            rgba[to] = shown.bgra[from + 2];
+            rgba[to + 1] = shown.bgra[from + 1];
+            rgba[to + 2] = shown.bgra[from];
             rgba[to + 3] = 255;
         }
     }
@@ -237,7 +243,27 @@ pub fn auto_preview(
         });
     }
 
-    let presets = store::preset_summary(&app);
+    if let Some(bpm) = anchored.bpm {
+        let mut shade = None;
+        if let Ok(mut guard) = state.auto.lock() {
+            guard.runtime.last_text = format!("{bpm} bpm");
+            guard.runtime.bpm = Some(bpm);
+            guard.runtime.last_error = None;
+            let (resolved, source) = resolve_width(bpm, &presets, &guard.config.engine);
+            shade = Some(resolved);
+            guard.runtime.source = Some(source);
+        }
+        return Ok(PreviewResult {
+            width: width as u32,
+            height: height as u32,
+            image: base64(&rgba),
+            text: format!("{bpm} bpm"),
+            bpm: Some(bpm),
+            shade,
+            error: None,
+        });
+    }
+
     match ocr::recognize(&frame, 3) {
         Ok(text) => {
             let bpm = parse::parse_bpm(&text);
@@ -259,7 +285,11 @@ pub fn auto_preview(
                 height: height as u32,
                 image: base64(&rgba),
                 error: if bpm.is_none() {
-                    Some("识别到了文字，但没有找到 60–220 之间的 BPM 数字".to_string())
+                    Some(if anchored.label_seen {
+                        "找到了曲速单位，但数字没能读全，已跳过本次读数".to_string()
+                    } else {
+                        "识别到了文字，但没有找到 60–220 之间的 BPM 数字".to_string()
+                    })
                 } else {
                     None
                 },

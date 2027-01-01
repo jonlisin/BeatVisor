@@ -99,6 +99,7 @@ unsafe extern "system" {
 }
 
 /// One captured strip, top-down BGRA at physical pixels.
+#[derive(Clone)]
 pub struct Frame {
     pub width: u32,
     pub height: u32,
