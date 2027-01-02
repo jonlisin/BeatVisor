@@ -526,6 +526,7 @@ export function App() {
               mode={settings.autoPanelMode}
               onModeChange={(mode) => actions.update({ autoPanelMode: mode })}
               onStatus={actions.setStatus}
+              onImportDefaults={(rows) => actions.importDefaultPresets(rows)}
             />
           )}
 

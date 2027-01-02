@@ -22,6 +22,7 @@ import {
   type AutoReading,
   type AutoSnapshot,
   type CursorAndScreen,
+  type DefaultEntry,
   type PreviewResult,
   type Scene,
 } from "@/shared/auto-bpm";
@@ -41,15 +42,25 @@ type Props = {
   mode: AutoPanelMode;
   onModeChange: (mode: AutoPanelMode) => void;
   onStatus: (text: string) => void;
+  /** Writes the rows into the toolbar as ordinary presets; returns how many were added. */
+  onImportDefaults: (rows: DefaultEntry[]) => number;
 };
 
-export function AutoBpmPanel({ currentWidth, bpmPresets, mode, onModeChange, onStatus }: Props) {
+/** A table row being typed, kept as text so a half-typed number is not thrown away. */
+type DraftRow = { bpm: string; width: string };
+
+const asDraft = (rows: DefaultEntry[]): DraftRow[] =>
+  rows.map((row) => ({ bpm: String(row.bpm), width: String(row.width) }));
+
+export function AutoBpmPanel({ currentWidth, bpmPresets, mode, onModeChange, onStatus, onImportDefaults }: Props) {
   const [snapshot, setSnapshot] = useState<AutoSnapshot | null>(null);
   const [slot, setSlot] = useState(0);
   const [preview, setPreview] = useState<PreviewResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [anchorBpm, setAnchorBpm] = useState("");
   const [anchorWidth, setAnchorWidth] = useState("");
+  // The shipped table, open in its editor as typed text.
+  const [draft, setDraft] = useState<DraftRow[] | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const adopt = useCallback((next: AutoSnapshot) => {
@@ -111,9 +122,14 @@ export function AutoBpmPanel({ currentWidth, bpmPresets, mode, onModeChange, onS
   }, [preview]);
 
   /** Why the switch refuses to close, kept in one place so the toast and the line agree. */
+  const defaults = snapshot?.defaults ?? [];
+  const defaultsOn = snapshot ? snapshot.defaultsEnabled : true;
+  // Two rows already cover every tempo between them, so the table can stand in for a
+  // thick preset list — that is what makes the reader usable on a fresh install.
+  const defaultsUsable = defaultsOn && defaults.length >= 2;
   const presetsHint = t("自定义预设数量设置越多，密度越高，自动挡屏越精准")
     + t("（当前 {n}/{need} 个曲速预设）", { n: bpmPresets, need: PRESETS_NEEDED });
-  const tooFewPresets = bpmPresets < PRESETS_NEEDED;
+  const tooFewPresets = bpmPresets < PRESETS_NEEDED && !defaultsUsable;
 
   const toggle = useCallback(async (enabled: boolean) => {
     // A table this thin would leave most songs to the curve, so switching on is
@@ -232,12 +248,96 @@ export function AutoBpmPanel({ currentWidth, bpmPresets, mode, onModeChange, onS
     }
   }, [adopt, onStatus]);
 
+  /** Turn the built-in table on or off; it answers ahead of the toolbar presets. */
+  const toggleDefaults = useCallback(async (enabled: boolean) => {
+    setBusy(true);
+    try {
+      adopt(await invokeTauri<AutoSnapshot>(commands.autoSetDefaults, { enabled, entries: null }));
+      onStatus(enabled ? t("系统预设已开启") : t("系统预设已关闭"));
+    } catch (error) {
+      onStatus(t("切换系统预设失败：{msg}", { msg: String(error) }));
+    } finally {
+      setBusy(false);
+    }
+  }, [adopt, onStatus]);
+
+  /** First-run shortcut: the table as ordinary toolbar presets the player can press. */
+  const importToToolbar = useCallback(() => {
+    const added = onImportDefaults(defaults);
+    onStatus(
+      added > 0
+        ? t("已导入 {n} 条曲速预设到悬浮条", { n: added })
+        : t("悬浮条已有这些曲速，无需导入"),
+    );
+  }, [defaults, onImportDefaults, onStatus]);
+
+  const openTable = useCallback(() => {
+    setDraft(asDraft(defaults));
+  }, [defaults]);
+
+  const closeTable = useCallback(() => setDraft(null), []);
+
+  const editRow = useCallback((index: number, field: keyof DraftRow, value: string) => {
+    setDraft((rows) => rows?.map((row, i) => (i === index ? { ...row, [field]: value } : row)) ?? rows);
+  }, []);
+
+  const addRow = useCallback(() => {
+    setDraft((rows) => {
+      const base = rows ?? [];
+      const last = base[base.length - 1];
+      const bpm = last ? Math.min(BPM_MAX, Number(last.bpm) + 5) : 120;
+      const width = last ? last.width : String(currentWidth);
+      return [...base, { bpm: String(bpm), width }];
+    });
+  }, [currentWidth]);
+
+  const removeRow = useCallback((index: number) => {
+    setDraft((rows) => rows?.filter((_, i) => i !== index) ?? rows);
+  }, []);
+
+  /** Write the typed rows back; the backend filters, sorts and drops duplicate tempos. */
+  const saveTable = useCallback(async () => {
+    const rows: DefaultEntry[] = (draft ?? [])
+      .map((row) => ({ bpm: Math.round(Number(row.bpm)), width: Math.round(Number(row.width)) }))
+      .filter((row) => Number.isFinite(row.bpm) && Number.isFinite(row.width));
+    setBusy(true);
+    try {
+      const next = await invokeTauri<AutoSnapshot>(commands.autoSetDefaults, {
+        enabled: defaultsOn,
+        entries: rows,
+      });
+      adopt(next);
+      setDraft(null);
+      onStatus(t("系统预设宽度表已保存：{n} 行", { n: next.defaults.length }));
+    } catch (error) {
+      onStatus(t("保存系统预设表失败：{msg}", { msg: String(error) }));
+    } finally {
+      setBusy(false);
+    }
+  }, [adopt, defaultsOn, draft, onStatus]);
+
+  /** Throw the edits away and follow the rows the program ships again. */
+  const resetTable = useCallback(async () => {
+    try {
+      const next = await invokeTauri<AutoSnapshot>(commands.autoResetDefaults);
+      adopt(next);
+      setDraft(asDraft(next.defaults));
+      onStatus(t("已恢复系统默认宽度表"));
+    } catch (error) {
+      onStatus(t("恢复默认失败：{msg}", { msg: String(error) }));
+    }
+  }, [adopt, onStatus]);
+
   const regions = snapshot?.regions ?? [];
   const region = regions.find((entry) => entry.slot === slot);
   const lut = snapshot?.lut ?? [];
   const samples = snapshot?.samples ?? [];
   const anchors = snapshot?.anchors ?? [];
   const errorLine = preview?.error ?? snapshot?.lastError;
+  // The engine reports a finished sentence in its own language; passing it through the
+  // dictionary keeps a translated page from mixing scripts, and unknown wording simply
+  // comes back unchanged.
+  const errorText = errorLine ? t(errorLine) : null;
   const source = snapshot?.source;
   // Where the applied width came from, in the order the width chain ranks them.
   const sourceLabel =
@@ -245,11 +345,13 @@ export function AutoBpmPanel({ currentWidth, bpmPresets, mode, onModeChange, onS
       ? t("· 预设")
       : source === "sample"
         ? t("· 手动样本")
-        : source === "nearest"
-          ? t("· 就近曲速")
-          : source === "curve"
-            ? t("· 曲线")
-            : "";
+        : source === "default"
+          ? t("· 系统预设")
+          : source === "nearest"
+            ? t("· 就近曲速")
+            : source === "curve"
+              ? t("· 曲线")
+              : "";
   const calibrating = Boolean(snapshot?.calibrating);
   const needsCalibration = Boolean(snapshot?.needsCalibration);
   // Novice keeps the page to the reading, the width it holds and the switch; every
@@ -291,15 +393,78 @@ export function AutoBpmPanel({ currentWidth, bpmPresets, mode, onModeChange, onS
               label={t("启用 BPM 自动挡屏")}
               // The line under the switch is the explanation either way, so a thin
               // tempo table states its condition without growing the fixed-height page.
+              // Master carries the chain in the row below, so it keeps one line; a
+              // refused switch still says why, in both modes.
               description={
                 tooFewPresets
                   ? presetsHint
-                  : t("自动找到游戏中显示曲速的位置，宽度按预设 → 手动样本 → 就近曲速 → 学习曲线取值")
+                  : master
+                    ? undefined
+                    : defaultsUsable
+                      ? t("宽度按 手动点击预设 → 手动样本 → 系统预设 → 悬浮条预设 → 学习曲线 取值")
+                      : t("宽度按预设 → 手动样本 → 就近曲速 → 学习曲线取值")
               }
               checked={Boolean(snapshot?.enabled)}
               onChange={(checked) => { if (!busy) void toggle(checked); }}
             />
           </div>
+        </div>
+
+        {/* The built-in table: on by default, answers ahead of the toolbar presets, and
+            can be copied into the toolbar so a fresh install has buttons to press. The
+            control reads as a switch — a lit dot and a tinted pill when it is on, a bare
+            outline when it is off — because the two states have to be told apart at a glance. */}
+        <div className="mt-0.5 flex items-center gap-1.5">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={defaultsOn}
+            onClick={() => { if (!busy) void toggleDefaults(!defaultsOn); }}
+            className={`flex h-[22px] shrink-0 items-center gap-1.5 rounded-full pl-1.5 pr-2 text-[10px] leading-none ring-1 ring-inset transition-colors ${
+              defaultsOn
+                ? "bg-[#7867ff]/45 text-[color:var(--tx-hi)] ring-[#7867ff]/60 hover:bg-[#7867ff]/55"
+                : "bg-transparent text-[color:var(--tx-2)] ring-white/15 hover:bg-[color:var(--fill-1)]"
+            }`}
+            title={t("系统预设优先于悬浮条预设；关闭后按悬浮条预设与学习曲线取值")}
+          >
+            <span
+              aria-hidden="true"
+              className={`h-[8px] w-[8px] rounded-full transition-colors ${
+                defaultsOn
+                  ? "bg-[color:var(--accent)] shadow-[0_0_6px_rgba(120,103,255,0.9)]"
+                  : "bg-transparent ring-1 ring-inset ring-[color:var(--tx-3)]"
+              }`}
+            />
+            <span className="font-bold">{t("系统预设")}</span>
+            <span className={defaultsOn ? "font-bold text-[#d7d2ff]" : "text-[color:var(--tx-3)]"}>
+              {defaultsOn ? t("已启用") : t("未启用")}
+            </span>
+          </button>
+          <GlassButton
+            size="sm"
+            className="h-[22px] shrink-0 btn-label"
+            onClick={() => importToToolbar()}
+            disabled={!isTauri || defaults.length === 0}
+          >
+            {t("导入到悬浮条")}
+          </GlassButton>
+          {master && (
+            <GlassButton size="sm" className="h-[22px] shrink-0 btn-label" onClick={() => openTable()}>
+              {t("编辑预设表")}
+            </GlassButton>
+          )}
+          <span
+            className="min-w-0 flex-1 truncate text-[10px] text-[color:var(--tx-3)]"
+            title={
+              defaultsOn
+                ? t("{n} 档基准，档间按直线插值", { n: defaults.length })
+                : t("已关闭，按悬浮条预设与学习曲线取值")
+            }
+          >
+            {defaultsOn
+              ? t("{n} 档基准，档间按直线插值", { n: defaults.length })
+              : t("已关闭，按悬浮条预设与学习曲线取值")}
+          </span>
         </div>
 
         {master && (
@@ -341,8 +506,8 @@ export function AutoBpmPanel({ currentWidth, bpmPresets, mode, onModeChange, onS
             <p className="truncate text-[11px] text-[color:var(--tx-2)]">
               {preview?.text ? preview.text : snapshot?.lastText || t("尚未读取")}
             </p>
-            <p className={`truncate text-[10px] ${errorLine ? "text-[color:var(--warn)]" : "text-[color:var(--tx-3)]"}`}>
-              {errorLine
+            <p className={`truncate text-[10px] ${errorText ? "text-[color:var(--warn)]" : "text-[color:var(--tx-3)]"}`}>
+              {errorText
                 ?? (calibrating
                   ? t("正在扫描游戏画面，寻找显示曲速的位置…")
                   : needsCalibration
@@ -469,7 +634,7 @@ export function AutoBpmPanel({ currentWidth, bpmPresets, mode, onModeChange, onS
 
           <div className="mt-1 flex shrink-0 items-center gap-1.5">
             <p className="min-w-0 flex-1 text-[10px] leading-snug text-[color:var(--tx-3)]">{t("样本按 30 天半衰期衰减；20 px、离邻近值过大的宽度与自动应用的宽度都不参与学习。")}</p>
-            <GlassButton size="sm" className="h-[24px] shrink-0 btn-label" onClick={() => void resetLearning()}>{t("清空")}</GlassButton>
+            <GlassButton size="sm" className="h-[22px] shrink-0 btn-label" onClick={() => void resetLearning()}>{t("清空")}</GlassButton>
           </div>
         </GlassCard>
         </div>
@@ -501,12 +666,73 @@ export function AutoBpmPanel({ currentWidth, bpmPresets, mode, onModeChange, onS
           <ol className="mt-2 flex flex-col gap-1 text-[10px] leading-snug text-[color:var(--tx-2)]">
             <li>{t("① 把常用曲速建成预设，名称写成「128bpm」这样即可。")}</li>
             <li>{t("② 打开上面的开关或按 F4，进入对局后自动套用宽度，曲目结束收回 20 px。")}</li>
+            <li>{t("③ 也可以直接用系统预设宽度表：每一档曲速都有宽度，无需先建预设。")}</li>
           </ol>
 
           <p className="mt-auto pt-2 text-[10px] leading-snug text-[color:var(--tx-3)]">
             {t("识别位置由程序自动定位；需要调整识别位置、锚点或查看学习样本时，切换到大师模式。")}
           </p>
         </GlassCard>
+      )}
+
+      {/* The shipped table opened for editing: one pane over the fixed-height page, its
+          own list scrolling so the page itself still never scrolls. */}
+      {draft && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-3 backdrop-blur-[2px]">
+          <GlassCard className="flex h-full max-h-[496px] w-full max-w-[420px] flex-col overflow-hidden p-3">
+            <div className="flex items-baseline gap-2">
+              <span className="shell-eyebrow shrink-0 whitespace-nowrap font-bold uppercase tracking-[0.13em] text-[color:var(--accent)]">{t("宽度映射")}</span>
+              <h2 className="shrink-0 text-[13px] font-bold">{t("系统预设宽度表")}</h2>
+              <span className="ml-auto shrink-0 text-[10px] tabular-nums text-[color:var(--tx-3)]">{t("{n} 条", { n: draft.length })}</span>
+            </div>
+
+            <p className="mt-1 shrink-0 text-[10px] leading-snug text-[color:var(--tx-3)]">
+              {t("每一行是「曲速 → 宽度」；两行之间的曲速按直线插值，表外的曲速取最近一行的值。")}
+            </p>
+
+            <div className="mt-1.5 grid shrink-0 grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] gap-1 pl-0.5 pr-1 text-[9px] leading-none text-[color:var(--tx-3)]">
+              <span>{t("曲速")}</span>
+              <span>{t("宽度 px")}</span>
+              <span className="w-[26px]" aria-hidden="true" />
+            </div>
+
+            <div className="mt-1 grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] content-start gap-1 overflow-y-auto pr-1">
+              {draft.map((row, index) => (
+                <div key={index} className="contents">
+                  <input
+                    className={FIELD}
+                    inputMode="numeric"
+                    value={row.bpm}
+                    aria-label={t("曲速")}
+                    onChange={(event) => editRow(index, "bpm", event.target.value)}
+                  />
+                  <input
+                    className={FIELD}
+                    inputMode="numeric"
+                    value={row.width}
+                    aria-label={t("宽度 px")}
+                    onChange={(event) => editRow(index, "width", event.target.value)}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => removeRow(index)}
+                    className={`${CHIP} h-[26px] shrink-0 bg-[#f472b6]/15 text-[#f472b6]`}
+                    title={t("删除该行")}
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            <div className="mt-1.5 flex shrink-0 items-center gap-1.5">
+              <GlassButton size="sm" className="h-[26px] shrink-0 btn-label" onClick={() => addRow()}>{t("添加一行")}</GlassButton>
+              <GlassButton size="sm" className="h-[26px] shrink-0 btn-label" onClick={() => void resetTable()}>{t("恢复默认")}</GlassButton>
+              <GlassButton size="sm" className="ml-auto h-[26px] shrink-0 btn-label" onClick={() => closeTable()}>{t("取消")}</GlassButton>
+              <GlassButton size="sm" className="h-[26px] shrink-0 btn-label" onClick={() => void saveTable()} disabled={busy}>{t("保存")}</GlassButton>
+            </div>
+          </GlassCard>
+        </div>
       )}
     </>
   );

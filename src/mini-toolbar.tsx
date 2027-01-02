@@ -10,6 +10,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { GlassButton } from "@/components/liquid-glass";
 import { RangeSlider } from "@/components/liquid-glass/controls/RangeSlider";
 import { createSettingsStore } from "@/shared/settings-store";
+import type { AutoReading } from "@/shared/auto-bpm";
 import { clampMaskWidth, MASK_WIDTH_MAX, MASK_WIDTH_MIN, sortPresets, type PresetSortMode, type SettingsPush } from "@/shared/settings";
 import { installDesktopShell } from "@/shared/desktop-shell";
 import { commands, emitTauri, events, invokeTauri, isTauri, listenTauri } from "@/shared/tauri";
@@ -396,6 +397,43 @@ function MiniToolbar() {
     void store.load().then(() => refresh());
   }, []);
 
+  // ---- BPM reader readout ----------------------------------------------------
+  // One pill at the right end of the main row: the tempo the reader last saw and the
+  // width it is holding for the match. Read-only, so checking a reading in game never
+  // moves the bar or the shade.
+  const [reading, setReading] = useState<{
+    bpm: number | null;
+    width: number | null;
+    armed: number | null;
+    enabled: boolean;
+  }>({ bpm: null, width: null, armed: null, enabled: false });
+
+  useEffect(() => {
+    if (!isTauri) return;
+    let disposed = false;
+    const stops: Array<() => void> = [];
+    type Snapshot = { bpm: number | null; width: number | null; armed: number | null; enabled: boolean };
+    void invokeTauri<Snapshot>(commands.autoSnapshot)
+      .then((snap) => {
+        if (disposed) return;
+        setReading({ bpm: snap.bpm, width: snap.width, armed: snap.armed, enabled: snap.enabled });
+      })
+      .catch(() => undefined);
+    void listenTauri<AutoReading>(events.autoBpm, (payload) => {
+      setReading((previous) => ({ ...previous, bpm: payload.bpm, width: payload.width }));
+    }).then((stop) => stops.push(stop));
+    void listenTauri<{ armed: number | null }>(events.autoArmed, (payload) => {
+      setReading((previous) => ({ ...previous, armed: payload.armed }));
+    }).then((stop) => stops.push(stop));
+    void listenTauri<{ enabled: boolean }>(events.autoEnabled, (payload) => {
+      setReading((previous) => ({ ...previous, enabled: payload.enabled }));
+    }).then((stop) => stops.push(stop));
+    return () => {
+      disposed = true;
+      stops.forEach((stop) => stop());
+    };
+  }, []);
+
   // ---- Resize handle (bottom-right corner) -----------------------------------
   // The bar is dragged by its handle. Doing it here rather than with Chromium's
   // `app-region: drag` keeps the grab cursor: a caption region always reports the
@@ -543,6 +581,17 @@ function MiniToolbar() {
         </div>
 
         <div className="mini-actions">
+          {reading.enabled && (
+            <span
+              className="mini-reading"
+              title={t("识别读数：曲速 → 预备宽度")}
+              aria-live="off"
+            >
+              {reading.bpm === null
+                ? "—"
+                : `${reading.bpm} → ${reading.armed ?? reading.width ?? "—"}`}
+            </span>
+          )}
           <GlassButton
             size="sm"
             material="tinted"

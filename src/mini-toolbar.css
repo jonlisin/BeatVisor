@@ -90,6 +90,10 @@ body {
   min-height: 52px;
   max-height: 100%;
   overflow: hidden;
+  /* Unfolding grows this row by whole chip rows. The handle, the divider and the action
+     cluster belong to the first one, so they pin to its top instead of drifting down to
+     the middle of a taller row. */
+  align-items: flex-start;
 }
 
 /* The width row is fixed to the bottom of the slab: positioned out of the flow it keeps its
@@ -114,6 +118,10 @@ body {
   flex: 0 0 auto;
   align-items: center;
   gap: 6px;
+  /* One chip row tall, starting at the tiles' own padding, so the logo sits level with
+     the presets however many rows are unfolded. */
+  height: 42px;
+  margin-top: 4px;
   padding: 4px 6px;
   border-radius: 11px;
   cursor: grab;
@@ -164,6 +172,9 @@ body {
 /* Hairline between the handle and the presets. */
 .mini-divider {
   flex: 0 0 auto;
+  /* 4 px tile padding + (42 px tile - 26 px rule) / 2 keeps the hairline centred on the
+     first row of presets. */
+  margin-top: 12px;
   width: 1px;
   height: 26px;
   border-radius: 1px;
@@ -428,6 +439,9 @@ html[data-theme="light"] .mini-chip[data-active="true"] .mini-chip-face:hover {
   flex: 0 0 auto;
   align-items: center;
   gap: 5px;
+  /* Same first-row band as the handle: the pills stay beside the top row of presets. */
+  height: 42px;
+  margin-top: 4px;
 }
 
 /* GlassButton (size sm) as a compact pill. */
@@ -442,6 +456,24 @@ html[data-theme="light"] .mini-chip[data-active="true"] .mini-chip-face:hover {
 
 .mini-pill-count {
   min-width: 42px;
+}
+
+/* The reader's own readout: tempo and the width it is holding. It is a label, not a
+   control, so it never drags the bar or takes the pointer. */
+.mini-reading {
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: var(--fill-2);
+  color: var(--tx-2);
+  font-size: 11px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
 }
 
 /* ---- Width slider row ------------------------------------------------------ */

@@ -528,6 +528,34 @@ export function useBeatVisor() {
     broadcast({ ...current, presets, presetSort: mode });
   }, [syncSettingsState, save, broadcast]);
 
+  /**
+   * Copy the built-in width table into the toolbar as ordinary presets.
+   *
+   * The table already answers for every tempo, so this is for the first run: with
+   * nothing in the toolbar the player has no shortcut to press. Tempos already
+   * named keep their own width, so importing twice never overwrites an edit.
+   */
+  const importDefaultPresets = useCallback((rows: { bpm: number; width: number }[]) => {
+    const current = settingsRef.current;
+    const taken = new Set(current.presets.map((preset) => preset.bpm));
+    const added = rows
+      .filter((row) => !taken.has(row.bpm))
+      .map((row) => ({
+        bpm: row.bpm,
+        name: String(row.bpm),
+        width: clampPresetWidth(row.width),
+        usageCount: 0,
+        positionLocked: false,
+      }));
+    if (added.length === 0) return 0;
+    const presets = [...current.presets, ...added];
+    syncSettingsState({ ...current, presets });
+    save({ ...current, presets });
+    broadcast({ ...current, presets });
+    setPresetsExpanded(true);
+    return added.length;
+  }, [syncSettingsState, save, broadcast]);
+
   // --- Actions -----------------------------------------------------------------
   const relaunchAsAdmin = useCallback(async () => {
     if (!isTauri) return;
@@ -937,6 +965,7 @@ export function useBeatVisor() {
       deletePreset,
       togglePresetLock,
       resortPresets,
+      importDefaultPresets,
       showRulerTemporarily,
       setStatus,
       setPresetDialogOpen,

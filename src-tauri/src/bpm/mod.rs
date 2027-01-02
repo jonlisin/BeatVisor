@@ -56,6 +56,111 @@ pub const CLOCK_GIVE_UP: u32 = 7;
 /// so one calibration fits every resolution.
 pub const CONFIG_VERSION: u32 = 4;
 
+/// One row of the built-in width table: a tempo a song runs at, and the width the
+/// shade takes there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DefaultEntry {
+    pub bpm: u32,
+    pub width: u32,
+}
+
+/// The built-in table: an out-of-the-box answer for every tempo, so a player who has
+/// never made a preset still gets a sensible width.
+///
+/// It is kept apart from the toolbar presets on purpose. As presets the rows would fill
+/// the floating bar with three dozen chips, and the player's own table would be buried
+/// among them; here the rows answer only where the player has said nothing, and can be
+/// imported into the toolbar in one move when they want them as shortcuts.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Defaults {
+    /// The switch. While on, the table answers ahead of the toolbar presets, so a stale
+    /// preset cannot override the current table.
+    pub enabled: bool,
+    /// Rows in tempo order. An empty list reads as the built-in table, so a file that
+    /// has never been edited follows whatever the program ships.
+    #[serde(default)]
+    pub entries: Vec<DefaultEntry>,
+}
+
+impl Default for Defaults {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            entries: Vec::new(),
+        }
+    }
+}
+
+/// Tempo step of the shipped table: 60, 65, … 220.
+pub const DEFAULT_STEP: u32 = 5;
+
+/// The table the program ships, built from the same "faster song, narrower shade" line
+/// the learned curve starts from (120 bpm → 200 px, slope −1).
+pub fn builtin_defaults() -> Vec<DefaultEntry> {
+    let engine = Engine::default();
+    let mut rows = Vec::new();
+    let mut bpm = model::BPM_MIN;
+    while bpm <= model::BPM_MAX {
+        let width = model::clamp_width(
+            f64::from(engine.prior_width) * f64::from(engine.prior_bpm) / f64::from(bpm.max(1)),
+        );
+        rows.push(DefaultEntry { bpm, width });
+        bpm += DEFAULT_STEP;
+    }
+    rows
+}
+
+impl Defaults {
+    /// The rows in force: what the file holds, or the shipped table when it holds none.
+    pub fn rows(&self) -> Vec<DefaultEntry> {
+        let mut rows = if self.entries.is_empty() {
+            builtin_defaults()
+        } else {
+            self.entries.clone()
+        };
+        rows.sort_by_key(|row| row.bpm);
+        rows.dedup_by_key(|row| row.bpm);
+        rows
+    }
+
+    /// Width this table gives a tempo: the row itself when one names it exactly, a
+    /// straight line between the two rows around it otherwise, and the nearest end
+    /// beyond the table's ends.
+    pub fn width_for(&self, bpm: u32) -> Option<u32> {
+        if !self.enabled {
+            return None;
+        }
+        let rows = self.rows();
+        let first = rows.first()?;
+        if let Some(row) = rows.iter().find(|row| row.bpm == bpm) {
+            return Some(model::clamp_width(f64::from(row.width)));
+        }
+        let last = rows.last()?;
+        if bpm <= first.bpm {
+            return Some(model::clamp_width(f64::from(first.width)));
+        }
+        if bpm >= last.bpm {
+            return Some(model::clamp_width(f64::from(last.width)));
+        }
+        let after = rows.iter().position(|row| row.bpm > bpm)?;
+        let high = rows[after];
+        let low = rows[after - 1];
+        let span = f64::from(high.bpm.saturating_sub(low.bpm)).max(1.0);
+        let t = (f64::from(bpm) - f64::from(low.bpm)) / span;
+        Some(model::clamp_width(
+            f64::from(low.width) + (f64::from(high.width) - f64::from(low.width)) * t,
+        ))
+    }
+
+    /// Whether the table can stand in for a thick preset list: it needs two rows at
+    /// least, so every tempo between them resolves to something.
+    pub fn usable(&self) -> bool {
+        self.enabled && self.rows().len() >= 2
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AutoConfig {
@@ -71,6 +176,9 @@ pub struct AutoConfig {
     pub profiles: Vec<RegionProfile>,
     pub active: Option<String>,
     pub engine: Engine,
+    /// The built-in width table, switched on unless the player turns it off.
+    #[serde(default)]
+    pub defaults: Defaults,
 }
 
 impl Default for AutoConfig {
@@ -82,6 +190,7 @@ impl Default for AutoConfig {
             profiles: Vec::new(),
             active: None,
             engine: Engine::default(),
+            defaults: Defaults::default(),
         }
     }
 }
@@ -262,7 +371,9 @@ impl AutoState {
         // almost nothing to resolve against. Files from before the opt-in flag count
         // as opted out, so the feature is off until the player switches it on.
         let was_enabled = config.enabled;
-        if !config.opt_in || bpm_preset_count(&crate::store::preset_summary(app)) < PRESETS_NEEDED {
+        if !config.opt_in
+            || !enough_presets(&crate::store::preset_summary(app), &config.defaults)
+        {
             config.enabled = false;
         }
         // Written back at once, so the file states what the window shows instead of
@@ -618,8 +729,14 @@ pub struct AutoSnapshot {
     pub bpm: Option<u32>,
     pub width: Option<u32>,
     /// Where the applied width came from: a preset at this tempo, the player's own
-    /// widths there, the nearest tempo they named, or the learned curve.
+    /// widths there, the built-in table, the nearest tempo they named, or the learned
+    /// curve.
     pub source: Option<&'static str>,
+    /// True while the built-in table answers ahead of the toolbar presets.
+    pub defaults_enabled: bool,
+    /// The built-in table in force, in tempo order, with the shipped rows filled in
+    /// when the file holds none.
+    pub defaults: Vec<DefaultEntry>,
     pub last_text: String,
     pub last_error: Option<String>,
     pub lut: Vec<u32>,
@@ -662,6 +779,8 @@ impl AutoState {
             bpm: self.runtime.bpm,
             width: self.runtime.applied_width,
             source: self.runtime.source,
+            defaults_enabled: self.config.defaults.enabled,
+            defaults: self.config.defaults.rows(),
             last_text: self.runtime.last_text.clone(),
             last_error: self.runtime.last_error.clone(),
             lut,
@@ -683,10 +802,11 @@ impl AutoState {
 pub const PRESET_REACH: u32 = 10;
 
 /// Where a width came from, ranked by how much of the player's own intent it
-/// carries: their preset, their hand-set widths at this tempo, the nearest tempo
-/// they named, and last the model's curve.
+/// carries: their preset, their hand-set widths at this tempo, the built-in table,
+/// the nearest tempo they named, and last the model's curve.
 pub const SOURCE_PRESET: &str = "preset";
 pub const SOURCE_SAMPLE: &str = "sample";
+pub const SOURCE_DEFAULT: &str = "default";
 pub const SOURCE_NEAREST: &str = "nearest";
 pub const SOURCE_CURVE: &str = "curve";
 
@@ -741,15 +861,16 @@ fn nearby_width(bpm: u32, presets: &[(String, u32)], engine: &model::Engine) -> 
 
 /// Width for one tempo, and where it came from.
 ///
-/// The player's own statements outrank the model's: an exact preset, then the
-/// widths they dialled in by hand at this tempo, then the nearest tempo they have
-/// named, and only then the learned curve. A preset clicked by hand is not part of
-/// this chain — it holds the width outright for the dwell window, before anything
-/// here is asked.
+/// The player's own statements outrank the table and the model: an exact preset, then
+/// the widths they dialled in by hand at this tempo, then the built-in table, then the
+/// nearest tempo they named, and only then the learned curve. A preset clicked by hand
+/// is not part of this chain — it holds the width outright for the dwell window, before
+/// anything here is asked.
 pub fn resolve_width(
     bpm: u32,
     presets: &[(String, u32)],
     engine: &model::Engine,
+    defaults: &Defaults,
 ) -> (u32, &'static str) {
     for (label, width) in presets {
         if label_bpm(label) == Some(bpm) {
@@ -759,10 +880,19 @@ pub fn resolve_width(
     if let Some(width) = sample_mean(engine, bpm) {
         return (width, SOURCE_SAMPLE);
     }
+    if let Some(width) = defaults.width_for(bpm) {
+        return (width, SOURCE_DEFAULT);
+    }
     if let Some(width) = nearby_width(bpm, presets, engine) {
         return (width, SOURCE_NEAREST);
     }
     (engine.width_for(bpm), SOURCE_CURVE)
+}
+
+/// Whether the reader has enough to work from: either the player's own tempo presets
+/// are thick enough, or the built-in table covers the range for them.
+pub fn enough_presets(presets: &[(String, u32)], defaults: &Defaults) -> bool {
+    bpm_preset_count(presets) >= PRESETS_NEEDED || defaults.usable()
 }
 
 /// The number of presets that name a tempo. A table this thin leaves most songs
@@ -909,6 +1039,14 @@ fn game_is_front(target: isize) -> bool {
 mod tests {
     use super::*;
 
+    /// The old chain, with the built-in table switched off so each step still shows.
+    fn off() -> Defaults {
+        Defaults {
+            enabled: false,
+            entries: Vec::new(),
+        }
+    }
+
     fn presets(entries: &[(u32, u32)]) -> Vec<(String, u32)> {
         entries
             .iter()
@@ -940,7 +1078,7 @@ mod tests {
     fn an_exact_preset_wins() {
         let table = presets(&[(90, 260), (128, 190), (160, 150)]);
         let engine = model::Engine::default();
-        assert_eq!(resolve_width(128, &table, &engine), (190, SOURCE_PRESET));
+        assert_eq!(resolve_width(128, &table, &engine, &off()), (190, SOURCE_PRESET));
     }
 
     #[test]
@@ -950,7 +1088,7 @@ mod tests {
         // Two hand-set widths at 155, both accepted by the outlier guard.
         assert!(engine.add_sample(155, 170));
         assert!(engine.add_sample(155, 180));
-        assert_eq!(resolve_width(155, &table, &engine), (175, SOURCE_SAMPLE));
+        assert_eq!(resolve_width(155, &table, &engine, &off()), (175, SOURCE_SAMPLE));
     }
 
     #[test]
@@ -958,19 +1096,19 @@ mod tests {
         let table = presets(&[(155, 190)]);
         let mut engine = model::Engine::default();
         assert!(engine.add_sample(155, 175));
-        assert_eq!(resolve_width(155, &table, &engine), (190, SOURCE_PRESET));
+        assert_eq!(resolve_width(155, &table, &engine, &off()), (190, SOURCE_PRESET));
     }
 
     #[test]
     fn the_nearest_named_tempo_stands_in_but_a_distant_one_does_not() {
         let table = presets(&[(128, 190)]);
         let engine = model::Engine::default();
-        assert_eq!(resolve_width(132, &table, &engine), (190, SOURCE_NEAREST));
+        assert_eq!(resolve_width(132, &table, &engine, &off()), (190, SOURCE_NEAREST));
         // Outside reach the model takes over.
-        let (width, source) = resolve_width(150, &table, &engine);
+        let (width, source) = resolve_width(150, &table, &engine, &off());
         assert_eq!(source, SOURCE_CURVE);
         assert_eq!(width, engine.width_for(150));
-        let (width, source) = resolve_width(120, &presets(&[]), &engine);
+        let (width, source) = resolve_width(120, &presets(&[]), &engine, &off());
         assert_eq!(source, SOURCE_CURVE);
         assert_eq!(width, engine.width_for(120));
     }
@@ -979,7 +1117,7 @@ mod tests {
     fn the_closest_named_tempo_wins_when_two_are_in_reach() {
         let table = presets(&[(120, 220), (125, 200)]);
         let engine = model::Engine::default();
-        assert_eq!(resolve_width(124, &table, &engine), (200, SOURCE_NEAREST));
+        assert_eq!(resolve_width(124, &table, &engine, &off()), (200, SOURCE_NEAREST));
     }
 
     #[test]
@@ -988,12 +1126,12 @@ mod tests {
         // width is the one used.
         let table = presets(&[(126, 200), (128, 190)]);
         let engine = model::Engine::default();
-        assert_eq!(resolve_width(127, &table, &engine), (200, SOURCE_NEAREST));
+        assert_eq!(resolve_width(127, &table, &engine, &off()), (200, SOURCE_NEAREST));
         // The same rule for hand-set widths.
         let mut engine = model::Engine::default();
         assert!(engine.add_sample(126, 205));
         assert!(engine.add_sample(128, 195));
-        assert_eq!(resolve_width(127, &presets(&[]), &engine), (205, SOURCE_NEAREST));
+        assert_eq!(resolve_width(127, &presets(&[]), &engine, &off()), (205, SOURCE_NEAREST));
     }
 
     #[test]
@@ -1300,5 +1438,108 @@ mod tests {
         presets.push(("128".to_string(), 201));
         assert_eq!(bpm_preset_count(&presets), 10);
         assert_eq!(PRESETS_NEEDED, 10);
+    }
+
+    #[test]
+    fn the_shipped_table_steps_by_five_and_gets_narrower() {
+        let rows = builtin_defaults();
+        assert_eq!(rows.first().map(|row| row.bpm), Some(model::BPM_MIN));
+        assert_eq!(rows.last().map(|row| row.bpm), Some(model::BPM_MAX));
+        assert_eq!(rows.len(), 33);
+        for pair in rows.windows(2) {
+            assert_eq!(pair[1].bpm - pair[0].bpm, DEFAULT_STEP);
+            assert!(
+                pair[1].width < pair[0].width,
+                "a faster song must not get a wider shade: {pair:?}"
+            );
+        }
+        for row in &rows {
+            assert!((model::WIDTH_MIN..=model::WIDTH_MAX).contains(&row.width));
+        }
+    }
+
+    #[test]
+    fn the_table_fills_a_tempo_between_its_rows_with_a_straight_line() {
+        let table = Defaults {
+            enabled: true,
+            entries: vec![
+                DefaultEntry {
+                    bpm: 100,
+                    width: 240,
+                },
+                DefaultEntry {
+                    bpm: 110,
+                    width: 200,
+                },
+            ],
+        };
+        assert_eq!(table.width_for(100), Some(240), "a row names its tempo");
+        assert_eq!(table.width_for(105), Some(220), "halfway between two rows");
+        assert_eq!(table.width_for(103), Some(228));
+        assert_eq!(table.width_for(110), Some(200));
+        // Beyond either end the nearest row stands in, so no song falls through.
+        assert_eq!(table.width_for(70), Some(240));
+        assert_eq!(table.width_for(200), Some(200));
+    }
+
+    #[test]
+    fn an_unedited_table_is_the_shipped_one() {
+        let shipped = Defaults::default();
+        assert!(shipped.enabled, "the table answers out of the box");
+        assert_eq!(shipped.width_for(120), Some(200), "the curve's own anchor");
+        assert_eq!(shipped.rows().len(), 33);
+        assert_eq!(shipped.rows(), builtin_defaults());
+    }
+
+    #[test]
+    fn a_table_switched_off_answers_nothing() {
+        let table = Defaults {
+            enabled: false,
+            entries: Vec::new(),
+        };
+        assert_eq!(table.width_for(120), None);
+        assert!(!table.usable());
+        // The chain falls back to the curve, exactly as before the table existed.
+        let engine = model::Engine::default();
+        let (width, source) = resolve_width(120, &presets(&[]), &engine, &table);
+        assert_eq!(source, SOURCE_CURVE);
+        assert_eq!(width, engine.width_for(120));
+    }
+
+    #[test]
+    fn the_table_beats_a_distant_preset_but_not_the_players_own_one() {
+        let engine = model::Engine::default();
+        let table = Defaults::default();
+        // 132 with a 128 preset nearby: the table answers instead of borrowing 128.
+        let (width, source) = resolve_width(132, &presets(&[(128, 190)]), &engine, &table);
+        assert_eq!(source, SOURCE_DEFAULT);
+        assert_eq!(width, table.width_for(132).expect("the table covers 132"));
+        // An exact preset still wins, and so does a width set by hand at the tempo.
+        assert_eq!(
+            resolve_width(132, &presets(&[(132, 198)]), &engine, &table),
+            (198, SOURCE_PRESET)
+        );
+        let mut engine = model::Engine::default();
+        assert!(engine.add_sample(132, 205));
+        assert_eq!(
+            resolve_width(132, &presets(&[]), &engine, &table),
+            (205, SOURCE_SAMPLE)
+        );
+    }
+
+    #[test]
+    fn the_table_makes_the_gate_open_without_any_presets() {
+        let thin: Vec<(String, u32)> = (0..3).map(|step| ((100 + step).to_string(), 200)).collect();
+        assert!(!enough_presets(&thin, &off()));
+        assert!(enough_presets(&thin, &Defaults::default()));
+        // One row cannot fill the range, so it must not open the gate either.
+        let single = Defaults {
+            enabled: true,
+            entries: vec![DefaultEntry {
+                bpm: 120,
+                width: 200,
+            }],
+        };
+        assert!(!enough_presets(&thin, &single));
     }
 }

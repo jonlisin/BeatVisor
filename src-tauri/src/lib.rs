@@ -254,7 +254,9 @@ pub fn run() {
             bpm::commands::auto_settle_width,
             bpm::commands::auto_head_width,
             bpm::commands::auto_delete_sample,
-            bpm::commands::auto_reset_learning
+            bpm::commands::auto_reset_learning,
+    bpm::commands::auto_set_defaults,
+    bpm::commands::auto_reset_defaults
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

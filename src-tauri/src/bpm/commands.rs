@@ -82,15 +82,16 @@ pub fn auto_set_enabled(
     state: State<'_, Arc<AppState>>,
     enabled: bool,
 ) -> Result<AutoSnapshot, String> {
-    // Automatic width leans on the tempo table: too few presets and most songs fall
-    // back to the curve, so switching it on then is refused rather than silently
-    // giving worse widths than the player's own presets.
-    if enabled && super::bpm_preset_count(&crate::store::preset_summary(&app)) < super::PRESETS_NEEDED
+    let target = followed_window(&state);
+    let mut guard = state.auto.lock().map_err(|error| error.to_string())?;
+    // Automatic width leans on a tempo table: with neither enough presets nor the
+    // built-in table most songs would fall back to the curve, so switching it on then
+    // is refused rather than silently giving worse widths than the player's presets.
+    if enabled
+        && !super::enough_presets(&crate::store::preset_summary(&app), &guard.config.defaults)
     {
         return Err("need-presets".to_string());
     }
-    let target = followed_window(&state);
-    let mut guard = state.auto.lock().map_err(|error| error.to_string())?;
     guard.config.enabled = enabled;
     // Switching it on is the opt-in the next launch reads; switching it off keeps it.
     if enabled {
@@ -249,7 +250,7 @@ pub fn auto_preview(
             guard.runtime.last_text = format!("{bpm} bpm");
             guard.runtime.bpm = Some(bpm);
             guard.runtime.last_error = None;
-            let (resolved, source) = resolve_width(bpm, &presets, &guard.config.engine);
+            let (resolved, source) = resolve_width(bpm, &presets, &guard.config.engine, &guard.config.defaults);
             shade = Some(resolved);
             guard.runtime.source = Some(source);
         }
@@ -275,7 +276,7 @@ pub fn auto_preview(
                     // Same precedence as the worker: the player's preset, their
                     // hand-set width at this tempo, the nearest named tempo, then
                     // the learned curve.
-                    let (width, source) = resolve_width(bpm, &presets, &guard.config.engine);
+                    let (width, source) = resolve_width(bpm, &presets, &guard.config.engine, &guard.config.defaults);
                     shade = Some(width);
                     guard.runtime.source = Some(source);
                 }
@@ -442,6 +443,56 @@ pub fn auto_reset_learning(
     let mut guard = state.auto.lock().map_err(|error| error.to_string())?;
     guard.config.engine.clear_samples();
     guard.runtime.pending = None;
+    guard.dirty = true;
+    guard.save(&app);
+    Ok(guard.snapshot(target))
+}
+
+/// Switch the built-in width table on or off, and optionally replace its rows.
+///
+/// An empty row list is the shipped table, which is also what clearing the rows by
+/// hand falls back to, so a file that has never been edited follows the program.
+#[tauri::command]
+pub fn auto_set_defaults(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<AppState>>,
+    enabled: bool,
+    entries: Option<Vec<super::DefaultEntry>>,
+) -> Result<AutoSnapshot, String> {
+    let target = followed_window(&state);
+    let mut guard = state.auto.lock().map_err(|error| error.to_string())?;
+    guard.config.defaults.enabled = enabled;
+    if let Some(mut rows) = entries {
+        rows.retain(|row| {
+            (super::model::BPM_MIN..=super::model::BPM_MAX).contains(&row.bpm)
+                && (super::model::WIDTH_MIN..=super::model::WIDTH_MAX).contains(&row.width)
+        });
+        rows.sort_by_key(|row| row.bpm);
+        rows.dedup_by_key(|row| row.bpm);
+        // Saving the table untouched must not freeze today's numbers into the file:
+        // an identical copy keeps entries empty so later program updates still land.
+        if rows == super::builtin_defaults() {
+            rows.clear();
+        }
+        guard.config.defaults.entries = rows;
+    }
+    // The table answers ahead of the presets, so a width already on screen may have to
+    // follow the new numbers on the next reading rather than waiting for a new song.
+    guard.runtime.source = None;
+    guard.dirty = true;
+    guard.save(&app);
+    Ok(guard.snapshot(target))
+}
+
+/// Put the built-in table back to the rows the program ships.
+#[tauri::command]
+pub fn auto_reset_defaults(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<AutoSnapshot, String> {
+    let target = followed_window(&state);
+    let mut guard = state.auto.lock().map_err(|error| error.to_string())?;
+    guard.config.defaults.entries.clear();
     guard.dirty = true;
     guard.save(&app);
     Ok(guard.snapshot(target))

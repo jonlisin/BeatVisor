@@ -22,8 +22,8 @@ use crate::state::AppState;
 use crate::store;
 
 use super::{
-    Action, AutoState, FINISH_SECONDS, MATCH_START_MISSES, PRESETS_NEEDED, PlayExit, Reading,
-    Scene, StripRect, bpm_preset_count, calibrate_once, capture, ocr, resolve_width, scan,
+    Action, AutoState, FINISH_SECONDS, MATCH_START_MISSES, PlayExit, Reading, Scene, StripRect,
+    calibrate_once, capture, enough_presets, ocr, resolve_width, scan,
 };
 
 const TICK: Duration = Duration::from_millis(400);
@@ -140,10 +140,15 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
             // Slides read this every tick; it is one small JSON file and keeps the
             // preset list authoritative even after an import or a hand edit.
             let presets = store::preset_summary(&app);
-            // The reader only pays off with a dense tempo table: below that most
-            // songs would fall back to the curve, so the feature stays idle even if
-            // an older settings file still has it switched on.
-            if bpm_preset_count(&presets) < PRESETS_NEEDED {
+            // The reader only pays off with a dense tempo table, the built-in one
+            // included: below that most songs would fall back to the curve, so the
+            // feature stays idle even if an older settings file has it switched on.
+            let defaults = state
+                .auto
+                .lock()
+                .map(|guard| guard.config.defaults.clone())
+                .unwrap_or_default();
+            if !enough_presets(&presets, &defaults) {
                 continue;
             }
 
@@ -241,7 +246,7 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
                     // The player's own statements outrank the model: their preset,
                     // their hand-set width at this tempo, the nearest tempo they
                     // named, and only then the learned curve.
-                    let (width, source) = resolve_width(bpm, &presets, &guard.config.engine);
+                    let (width, source) = resolve_width(bpm, &presets, &guard.config.engine, &guard.config.defaults);
                     guard.runtime.source = Some(source);
                     guard.runtime.reading = Some(Reading { bpm, width, text });
                     if let Some(reading) = guard.runtime.reading.clone() {
@@ -318,8 +323,12 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>) {
                             // outranks the song-list read: recalculate the width from
                             // it and apply the result rather than the held value.
                             Some(bpm) => {
-                                let (width, source) =
-                                    resolve_width(bpm, &presets, &guard.config.engine);
+                                let (width, source) = resolve_width(
+                                    bpm,
+                                    &presets,
+                                    &guard.config.engine,
+                                    &guard.config.defaults,
+                                );
                                 guard.runtime.source = Some(source);
                                 if guard.runtime.bpm != Some(bpm) {
                                     guard.runtime.bpm = Some(bpm);

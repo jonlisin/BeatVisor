@@ -73,6 +73,8 @@ export const commands = {
   autoHeadWidth: "auto_head_width",
   autoDeleteSample: "auto_delete_sample",
   autoResetLearning: "auto_reset_learning",
+  autoSetDefaults: "auto_set_defaults",
+  autoResetDefaults: "auto_reset_defaults",
 } as const;
 
 // Event names shared across windows.

@@ -31,6 +31,12 @@ export type RegionProfile = {
 
 export type Anchor = { bpm: number; width: number };
 
+/** One row of the built-in width table. */
+export type DefaultEntry = { bpm: number; width: number };
+
+/** Tempo step of the shipped table: 60, 65, … 220. */
+export const DEFAULT_STEP = 5;
+
 export type Sample = { bpm: number; width: number; at: number };
 
 /** Which screen the reader believes it is watching. */
@@ -54,10 +60,10 @@ export type AutoSnapshot = {
   width: number | null;
   /**
    * Where the applied width came from, strongest first: a preset naming this
-   * tempo, the player's own widths at this tempo, the nearest tempo they named,
-   * or the learned curve.
+   * tempo, the player's own widths at this tempo, the built-in table, the
+   * nearest tempo they named, or the learned curve.
    */
-  source: "preset" | "sample" | "nearest" | "curve" | null;
+  source: "preset" | "sample" | "default" | "nearest" | "curve" | null;
   lastText: string;
   lastError: string | null;
   /** 60–220, index 0 is BPM 60. */
@@ -77,6 +83,10 @@ export type AutoSnapshot = {
   scene: Scene;
   /** Seconds left on the song clock the game prints in its song panel. */
   clock: number | null;
+  /** True while the built-in table answers ahead of the presets. */
+  defaultsEnabled: boolean;
+  /** The built-in table's rows, edited or as shipped. */
+  defaults: DefaultEntry[];
 };
 
 export type PreviewResult = {
